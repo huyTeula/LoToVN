@@ -26,7 +26,7 @@ export default defineConfig({
     },
   },
   build: {
-    outDir: '../server/wwwroot',
+    outDir: 'dist',
     emptyOutDir: true,
   },
 });

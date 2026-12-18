@@ -1,10 +1,10 @@
 // @ts-check
-const { defineConfig } = require('eslint/config');
-const tseslint = require('typescript-eslint');
+import { defineConfig } from 'eslint/config';
+import tseslint from 'typescript-eslint';
 
-module.exports = defineConfig([
+export default defineConfig([
   {
-    files: ['client/src/**/*.{ts,tsx}'],
+    files: ['src/**/*.{ts,tsx}'],
     extends: [
       tseslint.configs.recommended,
     ],

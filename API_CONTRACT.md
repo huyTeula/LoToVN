@@ -1,6 +1,6 @@
 # API CONTRACT — Lô Tô Phố Hội (Frontend ↔ ASP.NET Core .NET 10 + SignalR)
 
-Tài liệu này mô tả chính xác mọi REST API, SignalR Hub, sự kiện realtime và cấu trúc dữ liệu (DTO) mà frontend React (`/client`) yêu cầu từ backend ASP.NET Core (.NET 10).
+Tài liệu này mô tả chính xác mọi REST API, SignalR Hub, sự kiện realtime và cấu trúc dữ liệu (DTO) mà frontend React (`src/`) yêu cầu từ backend ASP.NET Core (.NET 10).
 
 ## 1. Quy ước chung
 
@@ -21,7 +21,7 @@ export interface ApiErrorPayload {
 
 ---
 
-## 2. TypeScript DTOs (khớp với `client/src/types/index.ts`)
+## 2. TypeScript DTOs (khớp với `src/types/index.ts`)
 
 ```ts
 export type UserRole = 'Player' | 'Admin';
