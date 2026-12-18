@@ -1,0 +1,6 @@
+{
+  "name": "Lô Tô Phố Hội",
+  "description": "Trò chơi Lô Tô Việt Nam online nhiều người chơi, giải trí miễn phí thuần túy.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
