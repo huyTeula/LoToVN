@@ -5,6 +5,7 @@ interface NumberBoardProps {
   lastNumber: number | null;
   canPickNumber?: boolean;
   pickingDisabled?: boolean;
+  lockedHint?: string;
   size?: 'compact' | 'large';
   onPickNumber?: (num: number) => void;
 }
@@ -14,6 +15,7 @@ export function NumberBoard({
   lastNumber,
   canPickNumber = false,
   pickingDisabled = false,
+  lockedHint,
   size = 'compact',
   onPickNumber,
 }: NumberBoardProps) {
@@ -38,8 +40,16 @@ export function NumberBoard({
             {canPickNumber ? 'Bảng số 1–90 (Chủ phòng chọn)' : 'Lịch sử số đã gọi'}
           </h3>
           {canPickNumber && (
-            <p className={cn('text-stone-500 dark:text-stone-400 leading-tight', isLarge ? 'text-[10px] sm:text-xs' : 'text-[10px]')}>
-              Nhấp số chưa gọi để hô; số đã chọn sẽ tự động khóa.
+            <p
+              className={cn(
+                'leading-tight',
+                lockedHint
+                  ? 'text-amber-700 dark:text-amber-400 font-medium'
+                  : 'text-stone-500 dark:text-stone-400',
+                isLarge ? 'text-[10px] sm:text-xs' : 'text-[10px]'
+              )}
+            >
+              {lockedHint ?? 'Nhấp số chưa gọi để hô; số đã chọn sẽ tự động khóa.'}
             </p>
           )}
         </div>
@@ -98,9 +108,17 @@ export function NumberBoard({
                     ? 'bg-red-700 text-white border-red-800 ring-2 ring-amber-400 cursor-not-allowed opacity-90'
                     : isCalled
                     ? 'bg-amber-100/80 text-red-900/55 border-amber-300/70 dark:bg-amber-900/40 dark:text-amber-200/45 dark:border-amber-800/60 cursor-not-allowed line-through'
-                    : 'bg-white text-stone-800 border-stone-300 hover:border-red-600 hover:bg-red-50 dark:bg-stone-900 dark:text-stone-100 dark:border-stone-700 dark:hover:border-amber-500 dark:hover:bg-stone-800 cursor-pointer active:scale-95 disabled:opacity-50'
+                    : pickingDisabled
+                    ? 'bg-stone-100 text-stone-400 border-stone-200 dark:bg-stone-900/70 dark:text-stone-600 dark:border-stone-800 cursor-not-allowed opacity-60'
+                    : 'bg-white text-stone-800 border-stone-300 hover:border-red-600 hover:bg-red-50 dark:bg-stone-900 dark:text-stone-100 dark:border-stone-700 dark:hover:border-amber-500 dark:hover:bg-stone-800 cursor-pointer active:scale-95'
                 )}
-                aria-label={`Số ${num}${isCalled ? ', đã chọn và khóa' : ', nhấp để chọn gọi'}`}
+                aria-label={`Số ${num}${
+                  isCalled
+                    ? ', đã chọn và khóa'
+                    : pickingDisabled
+                    ? ', đang khóa khi chọn ngẫu nhiên'
+                    : ', nhấp để chọn gọi'
+                }`}
               >
                 {num}
               </button>

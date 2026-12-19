@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { ArrowLeft, PlusCircle } from 'lucide-react';
+import { DisplayNamePrompt } from '../components/DisplayNamePrompt';
 import { roomService } from '../services';
 import { useApp } from '../store/AppContext';
 import type { CallMode, CallSpeed } from '../types';
@@ -10,8 +11,9 @@ export function CreateRoomPage() {
   const navigate = useNavigate();
 
   const [name, setName] = useState(
-    user ? `Phòng vui của ${user.displayName.replace(' (Khách)', '')}` : 'Phòng Lô Tô Hội Xuân'
+    user ? `Phòng vui của ${user.displayName}` : 'Phòng Lô Tô Hội Xuân'
   );
+  const [nameEdited, setNameEdited] = useState(false);
   const [isPublic, setIsPublic] = useState(true);
   const [password, setPassword] = useState('');
   const [maxPlayers, setMaxPlayers] = useState(10);
@@ -21,22 +23,19 @@ export function CreateRoomPage() {
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
+  useEffect(() => {
+    if (user && !nameEdited) {
+      setName(`Phòng vui của ${user.displayName}`);
+    }
+  }, [user, nameEdited]);
+
   if (!user) {
     return (
-      <div className="w-full max-w-lg mx-auto px-4 py-6 flex-1 min-h-0 flex flex-col justify-center text-center space-y-4">
-        <h1 className="font-display text-2xl font-bold">Tạo phòng chơi mới</h1>
-        <p className="text-sm text-stone-600 dark:text-stone-400">
-          Vui lòng đăng nhập hoặc chọn Chơi khách để tạo phòng mới.
-        </p>
-        <div>
-          <Link
-            to="/login?redirect=/rooms/new"
-            className="inline-flex items-center justify-center min-h-[44px] px-6 rounded-xl bg-red-700 text-white text-sm font-semibold"
-          >
-            Đăng nhập / Chơi khách
-          </Link>
-        </div>
-      </div>
+      <DisplayNamePrompt
+        title="Nhập tên hiển thị để tạo phòng"
+        description="Không cần đăng nhập — tên này sẽ hiển thị với vai trò Chủ phòng."
+        submitLabel="Tiếp tục tạo phòng"
+      />
     );
   }
 
@@ -112,7 +111,10 @@ export function CreateRoomPage() {
             id="room-name"
             type="text"
             value={name}
-            onChange={(e) => setName(e.target.value)}
+            onChange={(e) => {
+              setNameEdited(true);
+              setName(e.target.value);
+            }}
             maxLength={48}
             className="w-full h-9 sm:h-11 px-3 sm:px-3.5 rounded-xl border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-900 text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-red-600"
           />

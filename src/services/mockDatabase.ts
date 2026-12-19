@@ -71,7 +71,7 @@ export interface MockDbState {
   reports: PlayerReport[];
 }
 
-const STORAGE_KEY = 'loto_pho_hoi_mock_db_v3';
+const STORAGE_KEY = 'loto_pho_hoi_mock_db_v4';
 
 function isoDaysAgo(days: number): string {
   return new Date(Date.now() - days * 86_400_000).toISOString();
@@ -370,7 +370,7 @@ function createInitialMockDb(): MockDbState {
   ];
 
   return {
-    currentUserId: 'usr_linh',
+    currentUserId: null,
     guestUser: null,
     users,
     rooms,

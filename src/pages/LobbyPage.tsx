@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { Bot, Crown, Play, Plus, Power } from 'lucide-react';
+import { DisplayNamePrompt } from '../components/DisplayNamePrompt';
 import { LotoBall } from '../components/LotoBall';
 import { LotoTicket } from '../components/LotoTicket';
 import { ConfirmModal, ConnectionBanner, ReportModal } from '../components/Modals';
@@ -206,20 +207,11 @@ export function LobbyPage() {
 
   if (!user) {
     return (
-      <div className="w-full max-w-md mx-auto px-4 py-6 flex-1 min-h-0 flex flex-col justify-center text-center space-y-4">
-        <h1 className="font-display text-2xl font-bold">Vào phòng {code}</h1>
-        <p className="text-sm text-stone-600 dark:text-stone-400">
-          Hãy đăng nhập hoặc nhập tên khách để tham gia phòng Lô Tô này.
-        </p>
-        <div>
-          <Link
-            to={`/login?redirect=${encodeURIComponent(`/rooms/${code}`)}`}
-            className="inline-flex items-center justify-center min-h-[44px] px-6 rounded-xl bg-red-700 text-white text-sm font-semibold"
-          >
-            Đăng nhập / Chơi khách
-          </Link>
-        </div>
-      </div>
+      <DisplayNamePrompt
+        title={`Vào phòng ${code.toUpperCase()}`}
+        description="Không cần đăng nhập — nhập tên hiển thị của bạn để tham gia phòng Lô Tô này."
+        submitLabel="Vào phòng"
+      />
     );
   }
 

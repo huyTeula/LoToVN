@@ -120,15 +120,15 @@ export function PrivacyPage() {
 
       <div className="flex-1 min-h-0 overflow-y-auto md:overflow-visible pr-1 md:pr-0 space-y-2.5 sm:space-y-4 text-xs sm:text-base leading-relaxed text-stone-700 dark:text-stone-300">
         <p>
-          1. Chúng tôi chỉ thu thập thông tin tối thiểu phục vụ đăng nhập và lưu thành tích chơi game
-          (email, tên hiển thị, lịch sử ván đấu).
+          1. Trò chơi không yêu cầu đăng nhập hay tạo tài khoản. Bạn chỉ cần nhập tên hiển thị
+          để tham gia hoặc tạo phòng chơi.
         </p>
         <p>
-          2. Phiên đăng nhập sử dụng cookie bảo mật cùng nguồn (same-origin) khi kết nối máy chủ,
-          không lưu mã xác thực nhạy cảm vào bộ nhớ trình duyệt công khai.
+          2. Tên hiển thị và trạng thái phòng chơi chỉ mang tính tạm thời trong phiên chơi hiện tại,
+          không lưu trữ hồ sơ cá nhân lâu dài.
         </p>
         <p>
-          3. Nếu sử dụng chế độ Chơi khách, dữ liệu phiên chỉ mang tính tạm thời và không lưu hồ sơ lâu dài.
+          3. Ứng dụng không thu thập mật khẩu, thông tin thanh toán hay dữ liệu nhạy cảm khác.
         </p>
       </div>
     </article>

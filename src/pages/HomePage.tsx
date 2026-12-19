@@ -9,6 +9,7 @@ import {
   RefreshCw,
   Users,
 } from 'lucide-react';
+import { DisplayNamePrompt } from '../components/DisplayNamePrompt';
 import { roomService } from '../services';
 import { useApp } from '../store/AppContext';
 import type { RoomSummary } from '../types';
@@ -31,6 +32,12 @@ export function HomePage() {
   const [roomCodeInput, setRoomCodeInput] = useState('');
   const [joiningQuick, setJoiningQuick] = useState(false);
   const [resumableRoom, setResumableRoom] = useState<RoomSummary | null>(null);
+  const [pendingAction, setPendingAction] = useState<
+    | { type: 'playNow' }
+    | { type: 'createRoom' }
+    | { type: 'joinRoom'; code: string }
+    | null
+  >(null);
 
   const fetchRooms = useCallback(async (silent = false) => {
     if (!silent) setLoading(true);
@@ -104,25 +111,7 @@ export function HomePage() {
     };
   }, [user, isAuthLoading, navigate]);
 
-  const handleJoinByCode = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const cleaned = roomCodeInput.trim().toUpperCase();
-    if (!cleaned) {
-      showToast('Vui lòng nhập mã phòng.', 'warning');
-      return;
-    }
-    if (!user) {
-      navigate(`/login?redirect=${encodeURIComponent(`/rooms/${cleaned}`)}`);
-      return;
-    }
-    navigate(`/rooms/${cleaned}`);
-  };
-
-  const handlePlayNow = async () => {
-    if (!user) {
-      navigate('/login');
-      return;
-    }
+  const executePlayNow = async () => {
     const waitingRoom = rooms.find(
       (r) => r.status === 'waiting' && !r.hasPassword && r.playerCount < r.maxPlayers
     );
@@ -142,6 +131,41 @@ export function HomePage() {
       return;
     }
     navigate('/rooms/new');
+  };
+
+  const handleJoinByCode = (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleaned = roomCodeInput.trim().toUpperCase();
+    if (!cleaned) {
+      showToast('Vui lòng nhập mã phòng.', 'warning');
+      return;
+    }
+    if (!user) {
+      setPendingAction({ type: 'joinRoom', code: cleaned });
+      return;
+    }
+    navigate(`/rooms/${cleaned}`);
+  };
+
+  const handlePlayNow = async () => {
+    if (!user) {
+      setPendingAction({ type: 'playNow' });
+      return;
+    }
+    await executePlayNow();
+  };
+
+  const handleNameReady = () => {
+    const action = pendingAction;
+    setPendingAction(null);
+    if (!action) return;
+    if (action.type === 'createRoom') {
+      navigate('/rooms/new');
+    } else if (action.type === 'joinRoom') {
+      navigate(`/rooms/${action.code}`);
+    } else if (action.type === 'playNow') {
+      void executePlayNow();
+    }
   };
 
   const handleResumeRoom = () => {
@@ -202,7 +226,7 @@ export function HomePage() {
             </button>
 
             <Link
-              to={user ? '/rooms/new' : '/login?redirect=/rooms/new'}
+              to="/rooms/new"
               className="min-h-[36px] sm:min-h-[48px] px-3 sm:px-6 py-1.5 sm:py-3 rounded-xl border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-900 hover:bg-stone-50 dark:hover:bg-stone-800 font-semibold text-xs sm:text-base inline-flex items-center justify-center gap-1.5 sm:gap-2 transition-colors whitespace-nowrap"
             >
               <Plus className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" aria-hidden="true" />
@@ -291,7 +315,7 @@ export function HomePage() {
               {t.home.noRooms}
             </p>
             <Link
-              to={user ? '/rooms/new' : '/login?redirect=/rooms/new'}
+              to="/rooms/new"
               className="inline-flex items-center gap-1.5 min-h-[36px] sm:min-h-[44px] px-4 sm:px-5 py-1.5 rounded-xl bg-red-700 text-white text-xs sm:text-sm font-semibold"
             >
               <Plus className="w-4 h-4" />
@@ -356,11 +380,13 @@ export function HomePage() {
                       </div>
 
                       <Link
-                        to={
-                          user
-                            ? `/rooms/${room.code}`
-                            : `/login?redirect=${encodeURIComponent(`/rooms/${room.code}`)}`
-                        }
+                        to={`/rooms/${room.code}`}
+                        onClick={(e) => {
+                          if (!user && !isFull) {
+                            e.preventDefault();
+                            setPendingAction({ type: 'joinRoom', code: room.code });
+                          }
+                        }}
                         className={cn(
                           'min-h-[30px] sm:min-h-[40px] px-3 sm:px-4 py-1 sm:py-2 rounded-lg sm:rounded-xl text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0',
                           isFull
@@ -380,6 +406,25 @@ export function HomePage() {
           </div>
         )}
       </section>
+
+      {pendingAction && (
+        <DisplayNamePrompt
+          mode="modal"
+          title={
+            pendingAction.type === 'createRoom'
+              ? 'Nhập tên hiển thị để tạo phòng'
+              : pendingAction.type === 'joinRoom'
+              ? `Nhập tên để vào phòng ${pendingAction.code}`
+              : 'Nhập tên hiển thị để chơi ngay'
+          }
+          description="Trò chơi không yêu cầu đăng nhập — bạn chỉ cần nhập tên hiển thị cho phiên chơi này."
+          submitLabel={
+            pendingAction.type === 'createRoom' ? 'Tiếp tục tạo phòng' : 'Vào chơi ngay'
+          }
+          onSuccess={handleNameReady}
+          onCancel={() => setPendingAction(null)}
+        />
+      )}
     </div>
   );
 }

@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
 import { Coins, Gift, Save } from 'lucide-react';
 import { Avatar } from '../components/Avatar';
+import { DisplayNamePrompt } from '../components/DisplayNamePrompt';
 import { AVATAR_PRESETS } from '../data/avatars';
 import { profileService } from '../services';
 import { useApp } from '../store/AppContext';
@@ -46,20 +46,11 @@ export function ProfilePage() {
 
   if (!user) {
     return (
-      <div className="w-full max-w-lg mx-auto px-4 py-6 flex-1 min-h-0 flex flex-col justify-center text-center space-y-4">
-        <h1 className="font-display text-2xl font-bold">Hồ sơ người chơi</h1>
-        <p className="text-sm text-stone-600 dark:text-stone-400">
-          Vui lòng đăng nhập để xem thống kê và lịch sử các ván Lô Tô.
-        </p>
-        <div>
-          <Link
-            to="/login?redirect=/profile"
-            className="inline-flex items-center justify-center min-h-[44px] px-6 rounded-xl bg-red-700 text-white text-sm font-semibold"
-          >
-            Đăng nhập
-          </Link>
-        </div>
-      </div>
+      <DisplayNamePrompt
+        title="Nhập tên hiển thị của bạn"
+        description="Game không yêu cầu đăng nhập — nhập tên hiển thị để tham gia các phòng chơi."
+        submitLabel="Lưu tên"
+      />
     );
   }
 
@@ -202,11 +193,7 @@ export function ProfilePage() {
 
           {profile.user.isGuest ? (
             <div className="p-3 sm:p-4 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900 text-xs sm:text-sm text-amber-900 dark:text-amber-200">
-              Bạn đang chơi ở chế độ Khách nên lịch sử ván đấu và xu vui không được lưu lại.{' '}
-              <Link to="/register" className="font-semibold underline">
-                Đăng ký tài khoản miễn phí
-              </Link>{' '}
-              để lưu thành tích!
+              Trò chơi không lưu tài khoản hay dữ liệu lâu dài — tên hiển thị của bạn chỉ dùng trong phiên chơi hiện tại.
             </div>
           ) : (
             <>

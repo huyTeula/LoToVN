@@ -117,12 +117,12 @@ class MockAuthService implements IAuthService {
     const db = getMockDb();
     const name = req.displayName.trim();
     if (name.length < 2) {
-      throw new ServiceError('Tên khách cần ít nhất 2 ký tự.', 'INVALID_NAME', 400);
+      throw new ServiceError('Tên hiển thị cần ít nhất 2 ký tự.', 'INVALID_NAME', 400);
     }
     const guest: User = {
       id: `guest_${Date.now()}`,
       email: '',
-      displayName: `${name} (Khách)`,
+      displayName: name,
       avatarId: 'hat',
       role: 'Player',
       status: 'Active',

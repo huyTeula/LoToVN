@@ -4,12 +4,16 @@ import {
   AlertCircle,
   Bell,
   Megaphone,
+  Pause,
+  Play,
   Settings,
+  Shuffle,
   Volume2,
   VolumeX,
   Wifi,
   X,
 } from 'lucide-react';
+import { DisplayNamePrompt } from '../components/DisplayNamePrompt';
 import { LotoBall } from '../components/LotoBall';
 import { LotoTicket } from '../components/LotoTicket';
 import {
@@ -35,6 +39,7 @@ import {
   saveActiveRoomSession,
 } from '../utils/activeRoomStorage';
 import { cn } from '../utils/cn';
+import { getSpeedLabel, getSpeedMs } from '../utils/format';
 
 const VE_MAP = veData as Record<string, string>;
 
@@ -54,6 +59,7 @@ export function PlayPage() {
     setVolume,
     confirmBeforeKinh,
     setConfirmBeforeKinh,
+    botMode,
   } = useApp();
   const {
     playCallPing,
@@ -75,6 +81,7 @@ export function PlayPage() {
   const [closeConfirmOpen, setCloseConfirmOpen] = useState(false);
   const [claimingKinh, setClaimingKinh] = useState(false);
   const [callingManual, setCallingManual] = useState(false);
+  const [autoRandomRunning, setAutoRandomRunning] = useState(false);
   const [restoredTicket, setRestoredTicket] = useState<LotoTicketModel | null>(null);
   const [restoredMarkMode, setRestoredMarkMode] = useState<MarkMode | null>(null);
   const [reportTarget, setReportTarget] = useState<{ id: string; name: string } | null>(
@@ -82,6 +89,8 @@ export function PlayPage() {
   );
 
   const lastSpokenRef = useRef<number | null>(null);
+  const callingLockRef = useRef(false);
+  const autoRandomTimerRef = useRef<number | null>(null);
   const userId = user?.id ?? null;
 
   const loadRoom = useCallback(async () => {
@@ -192,8 +201,10 @@ export function PlayPage() {
         });
 
         if (updated.room.status === 'finished') {
+          setAutoRandomRunning(false);
           clearActiveRoomSession();
         } else if (updated.room.status === 'waiting') {
+          setAutoRandomRunning(false);
           navigate(`/rooms/${updated.room.code}`);
         }
       },
@@ -224,6 +235,7 @@ export function PlayPage() {
       },
       onRoundEnded: (summary) => {
         if (!active) return;
+        setAutoRandomRunning(false);
         stopSpeech();
         playVictoryFanfare();
         clearActiveRoomSession();
@@ -315,22 +327,127 @@ export function PlayPage() {
     });
   }, [detail, manualMarked, user, restoredTicket, restoredMarkMode]);
 
+  const stopAutoRandom = useCallback(() => {
+    setAutoRandomRunning(false);
+    if (autoRandomTimerRef.current !== null) {
+      window.clearTimeout(autoRandomTimerRef.current);
+      autoRandomTimerRef.current = null;
+    }
+  }, []);
+
+  const performCallNextNumber = useCallback(
+    async (roomCode: string): Promise<'called' | 'stopped' | 'skipped'> => {
+      if (callingLockRef.current) return 'skipped';
+      callingLockRef.current = true;
+      setCallingManual(true);
+      try {
+        const nextNum = await gameService.callNextNumber(roomCode);
+        const updated = await roomService.getRoom(roomCode);
+        setDetail(updated);
+        if (updated.room.status === 'finished') {
+          stopAutoRandom();
+          stopSpeech();
+          playVictoryFanfare();
+          clearActiveRoomSession();
+          void refreshUser();
+          return 'stopped';
+        }
+        announceNumber(nextNum);
+        if (updated.gameState.calledNumbers.length >= 90) {
+          stopAutoRandom();
+          return 'stopped';
+        }
+        return 'called';
+      } catch (err) {
+        stopAutoRandom();
+        showToast(err instanceof Error ? err.message : 'Không thể hô số.', 'error');
+        return 'stopped';
+      } finally {
+        callingLockRef.current = false;
+        setCallingManual(false);
+      }
+    },
+    [announceNumber, playVictoryFanfare, refreshUser, showToast, stopAutoRandom, stopSpeech]
+  );
+
+  useEffect(() => {
+    if (!autoRandomRunning) {
+      if (autoRandomTimerRef.current !== null) {
+        window.clearTimeout(autoRandomTimerRef.current);
+        autoRandomTimerRef.current = null;
+      }
+      return;
+    }
+
+    if (
+      !detail ||
+      !user ||
+      botMode ||
+      detail.room.status !== 'playing' ||
+      detail.gameState.calledNumbers.length >= 90
+    ) {
+      setAutoRandomRunning(false);
+      return;
+    }
+
+    const mePlayer = detail.players.find((p) => p.userId === user.id);
+    if (!mePlayer?.isHost) {
+      setAutoRandomRunning(false);
+      return;
+    }
+
+    let cancelled = false;
+    const roomCode = detail.room.code;
+    const intervalMs = getSpeedMs(detail.room.callSpeed);
+
+    const scheduleNext = (delayMs: number) => {
+      if (cancelled) return;
+      autoRandomTimerRef.current = window.setTimeout(async () => {
+        if (cancelled) return;
+        const result = await performCallNextNumber(roomCode);
+        if (!cancelled && result !== 'stopped') {
+          scheduleNext(intervalMs);
+        }
+      }, delayMs);
+    };
+
+    // Khi vừa bấm bắt đầu ngẫu nhiên, gọi ngay 1 số nếu chưa có lượt gọi nào đang chạy,
+    // sau đó giãn cách đúng theo tốc độ hô số đã cài đặt.
+    void (async () => {
+      if (callingLockRef.current) {
+        scheduleNext(intervalMs);
+        return;
+      }
+      const result = await performCallNextNumber(roomCode);
+      if (!cancelled && result !== 'stopped') {
+        scheduleNext(intervalMs);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      if (autoRandomTimerRef.current !== null) {
+        window.clearTimeout(autoRandomTimerRef.current);
+        autoRandomTimerRef.current = null;
+      }
+    };
+  }, [
+    autoRandomRunning,
+    botMode,
+    detail?.room.code,
+    detail?.room.callSpeed,
+    detail?.room.status,
+    user?.id,
+    performCallNextNumber,
+  ]);
+
   if (!user) {
     return (
-      <div className="w-full max-w-md mx-auto px-4 py-6 flex-1 min-h-0 flex flex-col justify-center text-center space-y-4">
-        <h1 className="font-display text-2xl font-bold">Ván Lô Tô {code}</h1>
-        <p className="text-sm text-stone-600 dark:text-stone-400">
-          Vui lòng đăng nhập hoặc chơi khách để tham gia bàn chơi.
-        </p>
-        <div>
-          <Link
-            to={`/login?redirect=${encodeURIComponent(`/rooms/${code}/play`)}`}
-            className="inline-flex items-center justify-center min-h-[44px] px-6 rounded-xl bg-red-700 text-white text-sm font-semibold"
-          >
-            Đăng nhập
-          </Link>
-        </div>
-      </div>
+      <DisplayNamePrompt
+        title={`Vào ván Lô Tô ${code.toUpperCase()}`}
+        description="Không cần đăng nhập — nhập tên hiển thị để tham gia ngay bàn chơi này."
+        submitLabel="Vào chơi"
+      />
     );
   }
 
@@ -370,9 +487,11 @@ export function PlayPage() {
     (detail.gameState.eliminatedUserIds.includes(user.id) || Boolean(me?.isEliminated));
   const markMode = me?.markMode ?? restoredMarkMode ?? 'auto';
   const ballEmptyMessage = isHost
-    ? detail.room.callMode === 'manual'
-      ? 'Chủ phòng hãy nhấp chọn một số trên bảng 1–90 để bắt đầu.'
-      : 'Hệ thống đang tự động quay số, chủ phòng cũng có thể chọn số trực tiếp.'
+    ? autoRandomRunning
+      ? `Đang chọn số ngẫu nhiên theo tốc độ ${getSpeedLabel(detail.room.callSpeed)}...`
+      : detail.room.callMode === 'manual'
+      ? 'Chủ phòng nhấp chọn số trên bảng 1–90 hoặc bấm Chọn ngẫu nhiên.'
+      : 'Bấm Chọn ngẫu nhiên để tự quay số hoặc nhấp chọn số trực tiếp.'
     : 'Đang chờ chủ phòng chọn số...';
 
   const handleMarkModeChange = async (nextMode: MarkMode) => {
@@ -470,13 +589,23 @@ export function PlayPage() {
   };
 
   const handlePickNumber = async (num: number) => {
-    if (callingManual || !isHost || detail.room.status !== 'playing') return;
+    if (
+      autoRandomRunning ||
+      callingLockRef.current ||
+      callingManual ||
+      !isHost ||
+      detail.room.status !== 'playing'
+    ) {
+      return;
+    }
+    callingLockRef.current = true;
     setCallingManual(true);
     try {
       const calledNum = await gameService.callNumber(detail.room.code, num);
       const updated = await roomService.getRoom(detail.room.code);
       setDetail(updated);
       if (updated.room.status === 'finished') {
+        stopAutoRandom();
         stopSpeech();
         playVictoryFanfare();
         clearActiveRoomSession();
@@ -487,33 +616,40 @@ export function PlayPage() {
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Không thể chọn số này.', 'error');
     } finally {
+      callingLockRef.current = false;
       setCallingManual(false);
     }
   };
 
   const handleManualCallNext = async () => {
-    if (callingManual || !isHost || detail.room.status !== 'playing') return;
-    setCallingManual(true);
-    try {
-      const nextNum = await gameService.callNextNumber(detail.room.code);
-      const updated = await roomService.getRoom(detail.room.code);
-      setDetail(updated);
-      if (updated.room.status === 'finished') {
-        stopSpeech();
-        playVictoryFanfare();
-        clearActiveRoomSession();
-        void refreshUser();
-      } else {
-        announceNumber(nextNum);
+    if (
+      autoRandomRunning ||
+      callingLockRef.current ||
+      callingManual ||
+      !isHost ||
+      detail.room.status !== 'playing'
+    ) {
+      return;
+    }
+    await performCallNextNumber(detail.room.code);
+  };
+
+  const handleToggleAutoRandom = () => {
+    if (!isHost || detail.room.status !== 'playing' || botMode) return;
+    if (autoRandomRunning) {
+      stopAutoRandom();
+      showToast('Đã tạm dừng chọn số ngẫu nhiên. Bạn có thể tự chọn số.', 'info');
+    } else {
+      if (calledNumbers.length >= 90) {
+        showToast('Đã gọi hết toàn bộ 90 số.', 'info');
+        return;
       }
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Không thể hô số.', 'error');
-    } finally {
-      setCallingManual(false);
+      setAutoRandomRunning(true);
     }
   };
 
   const handleNewRound = async () => {
+    stopAutoRandom();
     try {
       await gameService.resetForNewRound(detail.room.code);
       navigate(`/rooms/${detail.room.code}`);
@@ -523,12 +659,14 @@ export function PlayPage() {
   };
 
   const handleLeave = async () => {
+    stopAutoRandom();
     markExplicitRoomLeave(detail.room.code);
     await roomService.leaveRoom(detail.room.code);
     navigate('/');
   };
 
   const handleCloseRoom = async () => {
+    stopAutoRandom();
     setCloseConfirmOpen(false);
     try {
       await roomService.closeRoom(detail.room.code);
@@ -635,20 +773,55 @@ export function PlayPage() {
                     </button>
 
                     <span className="text-[11px] sm:text-xs font-medium text-stone-500 dark:text-stone-400 px-1 truncate">
-                      Chủ phòng · Chọn &amp; hô số
+                      {autoRandomRunning
+                        ? `Đang quay ngẫu nhiên · ${getSpeedLabel(detail.room.callSpeed)}`
+                        : 'Chủ phòng · Chọn & hô số'}
                     </span>
                   </div>
 
-                  {detail.room.callMode === 'manual' && detail.room.status === 'playing' && (
-                    <button
-                      type="button"
-                      onClick={() => void handleManualCallNext()}
-                      disabled={callingManual}
-                      className="min-h-[32px] sm:min-h-[38px] px-2.5 sm:px-4 rounded-lg sm:rounded-xl bg-stone-900 dark:bg-stone-100 dark:text-stone-900 text-white text-[11px] sm:text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap ml-auto"
-                    >
-                      <Megaphone className="w-3.5 h-3.5" />
-                      <span>Ngẫu nhiên</span>
-                    </button>
+                  {detail.room.status === 'playing' && !botMode ? (
+                    <div className="flex items-center gap-1.5 ml-auto">
+                      <button
+                        type="button"
+                        onClick={handleToggleAutoRandom}
+                        disabled={calledNumbers.length >= 90 && !autoRandomRunning}
+                        className={cn(
+                          'min-h-[32px] sm:min-h-[38px] px-2.5 sm:px-4 rounded-lg sm:rounded-xl text-[11px] sm:text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap transition-colors disabled:opacity-45',
+                          autoRandomRunning
+                            ? 'bg-amber-500 hover:bg-amber-600 text-stone-950'
+                            : 'bg-stone-900 hover:bg-stone-800 dark:bg-stone-100 dark:hover:bg-white dark:text-stone-900 text-white'
+                        )}
+                      >
+                        {autoRandomRunning ? (
+                          <>
+                            <Pause className="w-3.5 h-3.5" />
+                            <span>Tạm dừng</span>
+                          </>
+                        ) : (
+                          <>
+                            {calledNumbers.length > 0 ? (
+                              <Play className="w-3.5 h-3.5 fill-current" />
+                            ) : (
+                              <Shuffle className="w-3.5 h-3.5" />
+                            )}
+                            <span>Chọn ngẫu nhiên</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  ) : (
+                    detail.room.callMode === 'manual' &&
+                    detail.room.status === 'playing' && (
+                      <button
+                        type="button"
+                        onClick={() => void handleManualCallNext()}
+                        disabled={callingManual}
+                        className="min-h-[32px] sm:min-h-[38px] px-2.5 sm:px-4 rounded-lg sm:rounded-xl bg-stone-900 dark:bg-stone-100 dark:text-stone-900 text-white text-[11px] sm:text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap ml-auto disabled:opacity-45"
+                      >
+                        <Megaphone className="w-3.5 h-3.5" />
+                        <span>Ngẫu nhiên</span>
+                      </button>
+                    )
                   )}
                 </div>
 
@@ -717,7 +890,12 @@ export function PlayPage() {
                   calledNumbers={calledNumbers}
                   lastNumber={lastNumber}
                   canPickNumber={detail.room.status === 'playing'}
-                  pickingDisabled={callingManual}
+                  pickingDisabled={callingManual || autoRandomRunning}
+                  lockedHint={
+                    autoRandomRunning
+                      ? 'Đang quay số ngẫu nhiên — bấm Tạm dừng để tự nhấp chọn số.'
+                      : undefined
+                  }
                   size="large"
                   onPickNumber={(num) => void handlePickNumber(num)}
                 />

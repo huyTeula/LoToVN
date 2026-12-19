@@ -34,7 +34,6 @@ export function Layout({ children }: { children: React.ReactNode }) {
     lang,
     setLang,
     t,
-    logout,
     botMode,
     toggleBotMode,
     toasts,
@@ -60,12 +59,6 @@ export function Layout({ children }: { children: React.ReactNode }) {
       document.body.style.overflow = prevOverflow;
     };
   }, [mobileMenuOpen]);
-
-  const handleLogout = async () => {
-    await logout();
-    setMobileMenuOpen(false);
-    navigate('/');
-  };
 
   const handleLeaveRoom = async () => {
     if (!activeRoomCode || leavingRoom) return;
@@ -163,61 +156,46 @@ export function Layout({ children }: { children: React.ReactNode }) {
               />
             </button>
 
-            {user ? (
-              <>
-                <Link
-                  to="/profile"
-                  className="hidden sm:inline-flex items-center gap-2 py-1 px-2 rounded-xl hover:bg-stone-200/60 dark:hover:bg-stone-800/70 transition-colors"
-                >
-                  <Avatar avatarId={user.avatarId} name={user.displayName} size="sm" />
-                  <div className="text-left leading-tight">
-                    <div className="text-xs sm:text-sm font-semibold max-w-[120px] truncate">
-                      {user.displayName}
-                    </div>
-                    {!user.isGuest && !isInRoom && (
-                      <div className="text-[11px] text-amber-700 dark:text-amber-400 inline-flex items-center gap-1 tabular-nums">
-                        <Coins className="w-3 h-3" aria-hidden="true" />
-                        <span>{user.virtualCoins.toLocaleString('vi-VN')}</span>
-                      </div>
-                    )}
+            {user && (
+              <Link
+                to="/profile"
+                className="hidden sm:inline-flex items-center gap-2 py-1 px-2 rounded-xl hover:bg-stone-200/60 dark:hover:bg-stone-800/70 transition-colors"
+              >
+                <Avatar avatarId={user.avatarId} name={user.displayName} size="sm" />
+                <div className="text-left leading-tight">
+                  <div className="text-xs sm:text-sm font-semibold max-w-[120px] truncate">
+                    {user.displayName}
                   </div>
-                </Link>
+                  {!user.isGuest && !isInRoom && (
+                    <div className="text-[11px] text-amber-700 dark:text-amber-400 inline-flex items-center gap-1 tabular-nums">
+                      <Coins className="w-3 h-3" aria-hidden="true" />
+                      <span>{user.virtualCoins.toLocaleString('vi-VN')}</span>
+                    </div>
+                  )}
+                </div>
+              </Link>
+            )}
 
-                {isInRoom ? (
-                  <button
-                    type="button"
-                    disabled={leavingRoom}
-                    onClick={() => void handleLeaveRoom()}
-                    className="inline-flex items-center gap-1 sm:gap-1.5 px-2.5 sm:px-3.5 py-1.5 rounded-lg sm:rounded-xl bg-red-700 hover:bg-red-800 text-white text-[11px] sm:text-sm font-semibold transition-colors whitespace-nowrap shrink-0 min-h-[32px] sm:min-h-[36px]"
-                  >
-                    <LogOut className="w-3 h-3 sm:w-3.5 sm:h-3.5" aria-hidden="true" />
-                    <span>{leavingRoom ? 'Đang rời...' : t.nav.leaveRoom}</span>
-                  </button>
-                ) : (
-                  <Link
-                    to="/rooms/new"
-                    className="hidden sm:inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-red-700 hover:bg-red-800 text-white text-sm font-semibold transition-colors whitespace-nowrap shrink-0 min-h-[40px]"
-                  >
-                    <Plus className="w-4 h-4" aria-hidden="true" />
-                    <span>{t.nav.createRoom}</span>
-                  </Link>
-                )}
-              </>
+            {isInRoom ? (
+              user && (
+                <button
+                  type="button"
+                  disabled={leavingRoom}
+                  onClick={() => void handleLeaveRoom()}
+                  className="inline-flex items-center gap-1 sm:gap-1.5 px-2.5 sm:px-3.5 py-1.5 rounded-lg sm:rounded-xl bg-red-700 hover:bg-red-800 text-white text-[11px] sm:text-sm font-semibold transition-colors whitespace-nowrap shrink-0 min-h-[32px] sm:min-h-[36px]"
+                >
+                  <LogOut className="w-3 h-3 sm:w-3.5 sm:h-3.5" aria-hidden="true" />
+                  <span>{leavingRoom ? 'Đang rời...' : t.nav.leaveRoom}</span>
+                </button>
+              )
             ) : (
-              <div className="hidden sm:flex items-center gap-3">
-                <Link
-                  to="/login"
-                  className="px-3.5 py-2 text-sm font-medium text-stone-700 dark:text-stone-200 hover:text-red-700 dark:hover:text-amber-300 whitespace-nowrap"
-                >
-                  {t.nav.login}
-                </Link>
-                <Link
-                  to="/register"
-                  className="px-4 py-2 rounded-xl bg-red-700 hover:bg-red-800 text-white text-sm font-semibold transition-colors whitespace-nowrap shrink-0 min-h-[40px] inline-flex items-center"
-                >
-                  {t.nav.register}
-                </Link>
-              </div>
+              <Link
+                to="/rooms/new"
+                className="hidden sm:inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-red-700 hover:bg-red-800 text-white text-sm font-semibold transition-colors whitespace-nowrap shrink-0 min-h-[40px]"
+              >
+                <Plus className="w-4 h-4" aria-hidden="true" />
+                <span>{t.nav.createRoom}</span>
+              </Link>
             )}
 
             <button
@@ -278,7 +256,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
                       <div className="font-semibold text-sm truncate">{user.displayName}</div>
                       <div className="text-xs text-stone-500 dark:text-stone-400">
                         {user.isGuest
-                          ? 'Khách chơi thử'
+                          ? 'Tên hiển thị phiên này'
                           : `${user.virtualCoins.toLocaleString('vi-VN')} ${t.common.coinsUnit}`}
                       </div>
                     </div>
@@ -312,52 +290,26 @@ export function Layout({ children }: { children: React.ReactNode }) {
 
               <div className="flex items-center gap-2 pt-1">
                 {isInRoom ? (
-                  <button
-                    type="button"
-                    disabled={leavingRoom}
-                    onClick={() => void handleLeaveRoom()}
-                    className="flex-1 min-h-[42px] inline-flex items-center justify-center gap-1.5 rounded-xl bg-red-700 text-white text-sm font-semibold px-3 whitespace-nowrap"
-                  >
-                    <LogOut className="w-4 h-4" />
-                    <span>{leavingRoom ? 'Đang rời...' : t.nav.leaveRoom}</span>
-                  </button>
+                  user && (
+                    <button
+                      type="button"
+                      disabled={leavingRoom}
+                      onClick={() => void handleLeaveRoom()}
+                      className="flex-1 min-h-[42px] inline-flex items-center justify-center gap-1.5 rounded-xl bg-red-700 text-white text-sm font-semibold px-3 whitespace-nowrap"
+                    >
+                      <LogOut className="w-4 h-4" />
+                      <span>{leavingRoom ? 'Đang rời...' : t.nav.leaveRoom}</span>
+                    </button>
+                  )
                 ) : (
                   <Link
-                    to={user ? '/rooms/new' : '/login?redirect=/rooms/new'}
+                    to="/rooms/new"
                     onClick={() => setMobileMenuOpen(false)}
                     className="flex-1 min-h-[42px] inline-flex items-center justify-center gap-1.5 rounded-xl bg-red-700 text-white text-sm font-semibold px-3 whitespace-nowrap"
                   >
                     <Plus className="w-4 h-4" />
                     <span>{t.nav.createRoom}</span>
                   </Link>
-                )}
-
-                {user ? (
-                  <button
-                    type="button"
-                    onClick={handleLogout}
-                    className="min-h-[42px] inline-flex items-center justify-center gap-1.5 rounded-xl border border-stone-300 dark:border-stone-700 px-3.5 text-sm font-medium whitespace-nowrap"
-                  >
-                    <LogOut className="w-4 h-4" />
-                    <span>{t.nav.logout}</span>
-                  </button>
-                ) : (
-                  <>
-                    <Link
-                      to="/login"
-                      onClick={() => setMobileMenuOpen(false)}
-                      className="min-h-[42px] inline-flex items-center justify-center rounded-xl border border-stone-300 dark:border-stone-700 px-3.5 text-sm font-medium whitespace-nowrap"
-                    >
-                      {t.nav.login}
-                    </Link>
-                    <Link
-                      to="/register"
-                      onClick={() => setMobileMenuOpen(false)}
-                      className="min-h-[42px] inline-flex items-center justify-center rounded-xl border border-stone-300 dark:border-stone-700 px-3.5 text-sm font-medium whitespace-nowrap"
-                    >
-                      {t.nav.register}
-                    </Link>
-                  </>
                 )}
               </div>
             </div>
@@ -570,17 +522,6 @@ export function Layout({ children }: { children: React.ReactNode }) {
                 <Globe className="w-3.5 h-3.5" />
                 <span>{lang === 'vi' ? 'Tiếng Việt' : 'English'}</span>
               </button>
-
-              {user && (
-                <button
-                  type="button"
-                  onClick={handleLogout}
-                  className="hidden sm:inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-stone-200 dark:border-stone-700 text-xs font-medium hover:bg-stone-100 dark:hover:bg-stone-800 min-h-[40px]"
-                >
-                  <LogOut className="w-3.5 h-3.5" />
-                  <span>{t.nav.logout}</span>
-                </button>
-              )}
             </div>
           </div>
         </footer>

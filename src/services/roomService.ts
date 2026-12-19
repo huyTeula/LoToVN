@@ -156,7 +156,7 @@ class MockRoomService implements IRoomService {
     const db = getMockDb();
     const user = getActiveMockUser(db);
     if (!user) {
-      throw new ServiceError('Vui lòng đăng nhập hoặc chơi khách để tạo phòng.', 'UNAUTHORIZED', 401);
+      throw new ServiceError('Vui lòng nhập tên hiển thị để tạo phòng.', 'UNAUTHORIZED', 401);
     }
 
     const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -225,7 +225,7 @@ class MockRoomService implements IRoomService {
     const db = getMockDb();
     const user = getActiveMockUser(db);
     if (!user) {
-      throw new ServiceError('Vui lòng đăng nhập hoặc chọn Chơi khách trước khi vào phòng.', 'UNAUTHORIZED', 401);
+      throw new ServiceError('Vui lòng nhập tên hiển thị trước khi vào phòng.', 'UNAUTHORIZED', 401);
     }
     const room = findRoomOrThrow(code);
 
@@ -438,7 +438,7 @@ class MockRoomService implements IRoomService {
   async updateSetup(code: string, req: UpdatePlayerSetupRequest): Promise<RoomDetail> {
     const db = getMockDb();
     const user = getActiveMockUser(db);
-    if (!user) throw new ServiceError('Chưa đăng nhập.', 'UNAUTHORIZED', 401);
+    if (!user) throw new ServiceError('Vui lòng nhập tên hiển thị.', 'UNAUTHORIZED', 401);
     const room = findRoomOrThrow(code);
 
     const player = room.players.find((p) => p.userId === user.id);
@@ -453,7 +453,7 @@ class MockRoomService implements IRoomService {
   async selectTicket(code: string, _ticketId: string): Promise<RoomDetail> {
     const db = getMockDb();
     const user = getActiveMockUser(db);
-    if (!user) throw new ServiceError('Chưa đăng nhập.', 'UNAUTHORIZED', 401);
+    if (!user) throw new ServiceError('Vui lòng nhập tên hiển thị.', 'UNAUTHORIZED', 401);
     findRoomOrThrow(code);
     throw new ServiceError(
       'Hệ thống tự động cấp tờ Lô Tô khi tham gia phòng, không cần chọn thủ công.',
@@ -465,7 +465,7 @@ class MockRoomService implements IRoomService {
   async refreshCandidateTickets(code: string): Promise<LotoTicket[]> {
     const db = getMockDb();
     const user = getActiveMockUser(db);
-    if (!user) throw new ServiceError('Chưa đăng nhập.', 'UNAUTHORIZED', 401);
+    if (!user) throw new ServiceError('Vui lòng nhập tên hiển thị.', 'UNAUTHORIZED', 401);
     findRoomOrThrow(code);
     throw new ServiceError(
       'Hệ thống tự động cấp tờ Lô Tô khi tham gia phòng, không thể đổi bộ tờ mẫu.',
@@ -484,7 +484,7 @@ class MockRoomService implements IRoomService {
     }
     const db = getMockDb();
     const user = getActiveMockUser(db);
-    if (!user) throw new ServiceError('Chưa đăng nhập.', 'UNAUTHORIZED', 401);
+    if (!user) throw new ServiceError('Vui lòng nhập tên hiển thị.', 'UNAUTHORIZED', 401);
     const room = findRoomOrThrow(code);
 
     if (room.summary.hostId !== user.id) {
@@ -537,7 +537,7 @@ class MockRoomService implements IRoomService {
   async kickPlayer(code: string, targetUserId: string): Promise<void> {
     const db = getMockDb();
     const user = getActiveMockUser(db);
-    if (!user) throw new ServiceError('Chưa đăng nhập.', 'UNAUTHORIZED', 401);
+    if (!user) throw new ServiceError('Vui lòng nhập tên hiển thị.', 'UNAUTHORIZED', 401);
     const room = findRoomOrThrow(code);
     if (room.summary.hostId !== user.id) {
       throw new ServiceError('Chỉ chủ phòng mới có quyền mời người chơi ra.', 'FORBIDDEN', 403);
@@ -557,7 +557,7 @@ class MockRoomService implements IRoomService {
   async closeRoom(code: string): Promise<void> {
     const db = getMockDb();
     const user = getActiveMockUser(db);
-    if (!user) throw new ServiceError('Chưa đăng nhập.', 'UNAUTHORIZED', 401);
+    if (!user) throw new ServiceError('Vui lòng nhập tên hiển thị.', 'UNAUTHORIZED', 401);
     const room = findRoomOrThrow(code);
     if (room.summary.hostId !== user.id) {
       throw new ServiceError('Chỉ chủ phòng mới có quyền kết thúc phòng chơi.', 'FORBIDDEN', 403);
@@ -571,7 +571,7 @@ class MockRoomService implements IRoomService {
   async startMatch(code: string): Promise<void> {
     const db = getMockDb();
     const user = getActiveMockUser(db);
-    if (!user) throw new ServiceError('Chưa đăng nhập.', 'UNAUTHORIZED', 401);
+    if (!user) throw new ServiceError('Vui lòng nhập tên hiển thị.', 'UNAUTHORIZED', 401);
     const room = findRoomOrThrow(code);
 
     const isHostOrBotHost =

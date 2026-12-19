@@ -1,7 +1,6 @@
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { Layout } from './components/Layout';
 import { AdminPage } from './pages/AdminPage';
-import { LoginPage, RegisterPage } from './pages/AuthPages';
 import { CreateRoomPage } from './pages/CreateRoomPage';
 import { HomePage } from './pages/HomePage';
 import { LeaderboardPage } from './pages/LeaderboardPage';
@@ -30,8 +29,6 @@ export function App() {
               <Layout>
                 <Routes>
                   <Route path="/" element={<HomePage />} />
-                  <Route path="/login" element={<LoginPage />} />
-                  <Route path="/register" element={<RegisterPage />} />
                   <Route path="/rooms/new" element={<CreateRoomPage />} />
                   <Route path="/rooms/:code" element={<LobbyPage />} />
                   <Route path="/rooms/:code/play" element={<PlayPage />} />
