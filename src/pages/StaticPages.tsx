@@ -26,11 +26,11 @@ export function GuidePage() {
 
         <div>
           <h2 className="font-bold text-sm sm:text-lg text-stone-900 dark:text-stone-100 mb-1">
-            2. Chọn tờ Lô Tô và chế độ đánh dấu
+            2. Nhận tờ Lô Tô tự động và chế độ đánh dấu
           </h2>
           <p>
-            Trong phòng chờ, bạn chọn mẫu vé ưng ý trong <strong>4 gợi ý riêng biệt</strong> và có thể{' '}
-            <strong>Đổi tờ khác</strong> trước khi ván đấu bắt đầu. Bạn có thể chọn chế độ{' '}
+            Ngay khi vào phòng, hệ thống sẽ <strong>tự động cấp cho bạn 1 tờ Lô Tô riêng biệt</strong>{' '}
+            (đảm bảo không trùng với người chơi khác trong phòng). Bạn có thể chọn chế độ{' '}
             <em>Tự động đánh dấu</em> (thư giãn) hoặc <em>Tự bấm thủ công</em> (tăng độ hồi hộp).
           </p>
         </div>

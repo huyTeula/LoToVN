@@ -7,7 +7,7 @@ Web game **Lô Tô Việt Nam online** nhiều người chơi, hoàn toàn miễ
 - **Frontend Stack**: React 19 + TypeScript (strict) + Vite + Tailwind CSS v4 + React Router (`BrowserRouter`) + Lucide Icons + `@microsoft/signalr`.
 - **Quản lý State**: Sử dụng **React Context (`src/store/AppContext.tsx`)** để quản lý tập trung phiên người dùng, chế độ sáng/tối, đa ngôn ngữ (`vi` / `en`), tùy chọn âm thanh/giọng đọc và thông báo toast — gọn nhẹ, không cần thêm thư viện ngoài.
 - **Kiến trúc Service tách biệt**: Toàn bộ lời gọi API nằm trong `src/services/`, định nghĩa qua interface TypeScript với 2 bản cài đặt:
-  - **Mock (`VITE_USE_MOCK=true`, mặc định)**: Lưu trạng thái bằng `localStorage`, có sẵn bot người chơi giả lập tự hô số, chọn tờ không trùng nhau và tự báo KINH để trải nghiệm đầy đủ ngay lập tức mà chưa cần backend.
+  - **Mock (`VITE_USE_MOCK=true`, mặc định)**: Lưu trạng thái bằng `localStorage`, có sẵn Chế độ Bot kiểm thử, tự cấp tờ không trùng nhau khi vào phòng và hỗ trợ chia sẻ bằng link hoặc mã QR toàn màn hình.
   - **Real (`VITE_USE_MOCK=false`)**: Gọi REST tương đối `/api/...` (cookie `credentials: 'same-origin'`) và SignalR `/hubs/game` qua `src/services/gameHub.ts`.
 
 ## 2. Cấu trúc thư mục `/src`

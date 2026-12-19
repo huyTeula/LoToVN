@@ -19,7 +19,6 @@ import {
   pickNextBotPlayerForRoom,
 } from './botScript';
 import {
-  assignUniqueCandidatesForPlayer,
   buildRoomDetail,
   collectRoomTicketSignatures,
   createShuffledPool1To90,
@@ -312,16 +311,6 @@ class MockRoomService implements IRoomService {
         room.candidateTicketsByUser[user.id] = [];
         room.markedByUser[user.id] = [];
       } else if (snapshotToRestore) {
-        const validSavedCandidates = snapshotToRestore.candidateTickets.filter(
-          (t) => !usedByOthers.has(getTicketSignature(t))
-        );
-        if (validSavedCandidates.length >= 4) {
-          room.candidateTicketsByUser[user.id] = validSavedCandidates.slice(0, 4);
-        } else {
-          room.candidateTicketsByUser[user.id] = validSavedCandidates;
-          assignUniqueCandidatesForPlayer(room, user.id, false);
-        }
-
         const validSavedTicket =
           snapshotToRestore.selectedTicket &&
           !usedByOthers.has(getTicketSignature(snapshotToRestore.selectedTicket))
@@ -329,11 +318,11 @@ class MockRoomService implements IRoomService {
             : null;
         if (validSavedTicket) {
           room.ticketsByUser[user.id] = [validSavedTicket];
-        } else if (room.summary.status === 'playing' && room.candidateTicketsByUser[user.id]?.[0]) {
-          room.ticketsByUser[user.id] = [room.candidateTicketsByUser[user.id]![0]!];
         } else {
-          room.ticketsByUser[user.id] = [];
+          const used = collectRoomTicketSignatures(room, user.id, user.id);
+          room.ticketsByUser[user.id] = generateUniqueTickets(1, used);
         }
+        room.candidateTicketsByUser[user.id] = [];
 
         const calledSet = new Set(room.calledNumbers);
         room.markedByUser[user.id] =
@@ -341,8 +330,9 @@ class MockRoomService implements IRoomService {
             ? snapshotToRestore.markedNumbers.filter((n) => calledSet.has(n))
             : [];
       } else {
-        room.ticketsByUser[user.id] = [];
-        assignUniqueCandidatesForPlayer(room, user.id, false);
+        const used = collectRoomTicketSignatures(room, user.id, user.id);
+        room.ticketsByUser[user.id] = generateUniqueTickets(1, used);
+        room.candidateTicketsByUser[user.id] = [];
         room.markedByUser[user.id] = [];
       }
 
@@ -368,20 +358,20 @@ class MockRoomService implements IRoomService {
           dirty = true;
         }
       } else {
-        if (
-          (!room.candidateTicketsByUser[user.id] ||
-            room.candidateTicketsByUser[user.id]!.length < 4) &&
-          room.summary.status === 'waiting'
-        ) {
-          assignUniqueCandidatesForPlayer(room, user.id, false);
+        if ((room.candidateTicketsByUser[user.id]?.length ?? 0) > 0) {
+          room.candidateTicketsByUser[user.id] = [];
           dirty = true;
         }
-        if (
-          (room.ticketsByUser[user.id] ?? []).length === 0 &&
-          snapshotToRestore?.selectedTicket &&
-          !usedByOthers.has(getTicketSignature(snapshotToRestore.selectedTicket))
-        ) {
-          room.ticketsByUser[user.id] = [snapshotToRestore.selectedTicket];
+        if ((room.ticketsByUser[user.id] ?? []).length === 0) {
+          if (
+            snapshotToRestore?.selectedTicket &&
+            !usedByOthers.has(getTicketSignature(snapshotToRestore.selectedTicket))
+          ) {
+            room.ticketsByUser[user.id] = [snapshotToRestore.selectedTicket];
+          } else {
+            const used = collectRoomTicketSignatures(room, user.id, user.id);
+            room.ticketsByUser[user.id] = generateUniqueTickets(1, used);
+          }
           existing.ticketCount = 1;
           dirty = true;
         }
@@ -460,83 +450,28 @@ class MockRoomService implements IRoomService {
     return buildRoomDetail(room, user.id);
   }
 
-  async selectTicket(code: string, ticketId: string): Promise<RoomDetail> {
+  async selectTicket(code: string, _ticketId: string): Promise<RoomDetail> {
     const db = getMockDb();
     const user = getActiveMockUser(db);
     if (!user) throw new ServiceError('Chưa đăng nhập.', 'UNAUTHORIZED', 401);
-    const room = findRoomOrThrow(code);
-
-    if (room.summary.hostId === user.id) {
-      throw new ServiceError(
-        'Chủ phòng chỉ điều phối và chọn số, không chọn tờ Lô Tô.',
-        'HOST_CANNOT_PLAY',
-        403
-      );
-    }
-
-    if (room.summary.status !== 'waiting') {
-      throw new ServiceError(
-        'Ván đấu đã bắt đầu, không thể đổi tờ Lô Tô khác.',
-        'MATCH_IN_PROGRESS',
-        400
-      );
-    }
-
-    const candidates = room.candidateTicketsByUser[user.id] ?? [];
-    const chosen = candidates.find((t) => t.id === ticketId);
-    if (!chosen) {
-      throw new ServiceError('Tờ Lô Tô bạn chọn không tồn tại.', 'TICKET_NOT_FOUND', 404);
-    }
-
-    // Kiểm tra lại lần cuối để chắc chắn không trùng với bất kỳ người chơi nào khác
-    const chosenSig = getTicketSignature(chosen);
-    for (const [uid, tickets] of Object.entries(room.ticketsByUser)) {
-      if (uid === user.id) continue;
-      if (tickets.some((t) => getTicketSignature(t) === chosenSig)) {
-        throw new ServiceError(
-          'Tờ Lô Tô này vừa được người chơi khác chọn, vui lòng chọn tờ khác.',
-          'TICKET_DUPLICATE',
-          409
-        );
-      }
-    }
-
-    room.ticketsByUser[user.id] = [chosen];
-    const player = room.players.find((p) => p.userId === user.id);
-    if (player) {
-      player.ticketCount = 1;
-    }
-    syncRoomPlayerSnapshot(room, user.id);
-    saveMockDb(db);
-    return buildRoomDetail(room, user.id);
+    findRoomOrThrow(code);
+    throw new ServiceError(
+      'Hệ thống tự động cấp tờ Lô Tô khi tham gia phòng, không cần chọn thủ công.',
+      'TICKET_AUTO_ASSIGNED',
+      400
+    );
   }
 
   async refreshCandidateTickets(code: string): Promise<LotoTicket[]> {
     const db = getMockDb();
     const user = getActiveMockUser(db);
     if (!user) throw new ServiceError('Chưa đăng nhập.', 'UNAUTHORIZED', 401);
-    const room = findRoomOrThrow(code);
-
-    if (room.summary.hostId === user.id) {
-      throw new ServiceError(
-        'Chủ phòng không sử dụng tờ Lô Tô.',
-        'HOST_CANNOT_PLAY',
-        403
-      );
-    }
-
-    if (room.summary.status !== 'waiting') {
-      throw new ServiceError(
-        'Không thể đổi tờ Lô Tô khi ván đấu đã bắt đầu.',
-        'MATCH_IN_PROGRESS',
-        400
-      );
-    }
-
-    const nextCandidates = assignUniqueCandidatesForPlayer(room, user.id, true);
-    syncRoomPlayerSnapshot(room, user.id);
-    saveMockDb(db);
-    return nextCandidates;
+    findRoomOrThrow(code);
+    throw new ServiceError(
+      'Hệ thống tự động cấp tờ Lô Tô khi tham gia phòng, không thể đổi bộ tờ mẫu.',
+      'TICKET_AUTO_ASSIGNED',
+      400
+    );
   }
 
   async addBotPlayers(code: string, count = 1): Promise<RoomDetail> {
@@ -665,14 +600,10 @@ class MockRoomService implements IRoomService {
       }
       const existing = room.ticketsByUser[p.userId] ?? [];
       if (existing.length === 0) {
-        const candidates = room.candidateTicketsByUser[p.userId] ?? [];
-        if (candidates[0]) {
-          room.ticketsByUser[p.userId] = [candidates[0]];
-        } else {
-          const used = collectRoomTicketSignatures(room);
-          room.ticketsByUser[p.userId] = generateUniqueTickets(1, used);
-        }
+        const used = collectRoomTicketSignatures(room);
+        room.ticketsByUser[p.userId] = generateUniqueTickets(1, used);
       }
+      room.candidateTicketsByUser[p.userId] = [];
       p.ticketCount = room.ticketsByUser[p.userId]?.length ?? 1;
       syncRoomPlayerSnapshot(room, p.userId);
     }

@@ -1,10 +1,11 @@
 import { useState } from 'react';
-import { Check, Copy, Crown, Flag, Power, UserX } from 'lucide-react';
+import { Check, Copy, Crown, Flag, Power, QrCode, UserX } from 'lucide-react';
 import { useApp } from '../store/AppContext';
 import type { RoomPlayer, RoomSummary } from '../types';
 import { cn } from '../utils/cn';
 import { getCallModeLabel, getSpeedLabel } from '../utils/format';
 import { Avatar } from './Avatar';
+import { RoomQrOverlay } from './RoomQrView';
 
 interface RoomPlayersPanelProps {
   room: RoomSummary;
@@ -27,6 +28,7 @@ export function RoomPlayersPanel({
 }: RoomPlayersPanelProps) {
   const { showToast } = useApp();
   const [copied, setCopied] = useState(false);
+  const [qrOpen, setQrOpen] = useState(false);
 
   // Luôn đảm bảo Host đứng ở vị trí số 1
   const orderedPlayers = [...players].sort((a, b) => {
@@ -36,8 +38,9 @@ export function RoomPlayersPanel({
   });
 
   const handleCopy = async () => {
+    const joinUrl = `${window.location.origin}/rooms/${encodeURIComponent(room.code)}`;
     try {
-      await navigator.clipboard.writeText(window.location.href);
+      await navigator.clipboard.writeText(joinUrl);
       setCopied(true);
       showToast('Đã sao chép link mời bạn bè!', 'success');
       window.setTimeout(() => setCopied(false), 1800);
@@ -62,30 +65,42 @@ export function RoomPlayersPanel({
         </div>
 
         <div className="flex items-center justify-between gap-2 px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-xl bg-stone-100 dark:bg-stone-900">
-          <div className="text-[11px] sm:text-xs">
+          <div className="text-[11px] sm:text-xs min-w-0 truncate">
             <span className="text-stone-500 dark:text-stone-400">Mã phòng: </span>
             <span className="font-mono font-extrabold text-red-700 dark:text-amber-400 tracking-wider">
               {room.code}
             </span>
           </div>
-          <button
-            type="button"
-            onClick={() => void handleCopy()}
-            className="inline-flex items-center gap-1 text-[11px] sm:text-xs font-semibold text-stone-700 dark:text-stone-300 hover:text-red-700 dark:hover:text-amber-300 whitespace-nowrap"
-            aria-label="Sao chép link mời phòng"
-          >
-            {copied ? (
-              <>
-                <Check className="w-3.5 h-3.5 text-emerald-600" />
-                <span>Đã chép</span>
-              </>
-            ) : (
-              <>
-                <Copy className="w-3.5 h-3.5" />
-                <span>Mời</span>
-              </>
-            )}
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setQrOpen(true)}
+              className="inline-flex items-center gap-1 text-[11px] sm:text-xs font-semibold text-stone-700 dark:text-stone-300 hover:text-red-700 dark:hover:text-amber-300 whitespace-nowrap"
+              aria-label="Hiện mã QR tham gia phòng"
+            >
+              <QrCode className="w-3.5 h-3.5" />
+              <span>QR</span>
+            </button>
+            <span className="w-px h-3.5 bg-stone-300 dark:bg-stone-700" aria-hidden="true" />
+            <button
+              type="button"
+              onClick={() => void handleCopy()}
+              className="inline-flex items-center gap-1 text-[11px] sm:text-xs font-semibold text-stone-700 dark:text-stone-300 hover:text-red-700 dark:hover:text-amber-300 whitespace-nowrap"
+              aria-label="Sao chép link mời phòng"
+            >
+              {copied ? (
+                <>
+                  <Check className="w-3.5 h-3.5 text-emerald-600" />
+                  <span>Đã chép</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="w-3.5 h-3.5" />
+                  <span>Mời</span>
+                </>
+              )}
+            </button>
+          </div>
         </div>
       </div>
 
@@ -131,9 +146,9 @@ export function RoomPlayersPanel({
                         : room.status === 'waiting'
                         ? p.ticketCount > 0
                           ? p.isBot
-                            ? 'Bot · Đã chọn tờ · Sẵn sàng'
-                            : 'Đã chọn tờ · Sẵn sàng'
-                          : 'Đang chọn tờ...'
+                            ? 'Bot · Đã nhận tờ · Sẵn sàng'
+                            : 'Đã nhận tờ · Sẵn sàng'
+                          : 'Đang cấp tờ...'
                         : p.isBot
                         ? 'Bot · Đang chơi'
                         : 'Đang chơi'}
@@ -182,6 +197,13 @@ export function RoomPlayersPanel({
           </button>
         </div>
       )}
+      <RoomQrOverlay
+        open={qrOpen}
+        roomCode={room.code}
+        roomName={room.name}
+        hostName={room.hostName}
+        onClose={() => setQrOpen(false)}
+      />
     </div>
   );
 }

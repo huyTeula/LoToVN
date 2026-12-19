@@ -91,7 +91,7 @@ export function CreateRoomPage() {
         <div>
           <h1 className="font-display text-lg sm:text-2xl font-bold">{t.room.createTitle}</h1>
           <p className="hidden sm:block text-sm text-stone-500 dark:text-stone-400 mt-1">
-            Khi tạo phòng, bạn là Chủ phòng điều phối &amp; hô số (không chọn tờ Lô Tô). Tùy chỉnh tốc độ, số người và chế độ hô tay hoặc tự động.
+            Khi tạo phòng, bạn là Chủ phòng điều phối &amp; hô số (không nhận tờ Lô Tô). Tùy chỉnh tốc độ, số người và chế độ hô tay hoặc tự động.
           </p>
         </div>
 

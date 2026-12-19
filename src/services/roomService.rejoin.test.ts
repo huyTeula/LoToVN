@@ -24,7 +24,7 @@ describe('Room leave & rejoin ticket persistence', () => {
     deactivateBotModeScript();
   });
 
-  it('giữ nguyên tờ Lô Tô đã chọn khi người chơi rời phòng chờ và quay lại', async () => {
+  it('tự cấp 1 tờ Lô Tô riêng khi vào phòng và giữ nguyên khi rời phòng chờ rồi quay lại', async () => {
     activateBotModeScript();
     const { user } = await authService.login({
       email: 'linh@lotophohoi.vn',
@@ -32,32 +32,30 @@ describe('Room leave & rejoin ticket persistence', () => {
     });
 
     const joined = await roomService.joinRoom('HOI88');
-    expect(joined.gameState.candidateTickets).toHaveLength(4);
+    expect(joined.gameState.candidateTickets).toHaveLength(0);
+    expect(joined.gameState.myTickets).toHaveLength(1);
 
-    const chosen = joined.gameState.candidateTickets[1]!;
-    const afterSelect = await roomService.selectTicket('HOI88', chosen.id);
-    expect(afterSelect.gameState.myTickets).toHaveLength(1);
-    expect(afterSelect.gameState.myTickets[0]!.id).toBe(chosen.id);
+    const assigned = joined.gameState.myTickets[0]!;
 
     saveActiveRoomSession({
       userId: user.id,
       roomCode: 'HOI88',
       matchId: null,
       roomStatus: 'waiting',
-      selectedTicket: chosen,
-      candidateTickets: afterSelect.gameState.candidateTickets,
+      selectedTicket: assigned,
+      candidateTickets: [],
       markMode: 'manual',
       markedNumbers: [],
     });
 
     await roomService.leaveRoom('HOI88');
-    // Gọi leaveRoom lần 2 không được phép xóa snapshot tờ đã chọn
+    // Gọi leaveRoom lần 2 không được phép xóa snapshot tờ đã cấp
     await roomService.leaveRoom('HOI88');
 
     const rejoined = await roomService.joinRoom('HOI88');
     expect(rejoined.gameState.myTickets).toHaveLength(1);
     expect(getTicketSignature(rejoined.gameState.myTickets[0]!)).toBe(
-      getTicketSignature(chosen)
+      getTicketSignature(assigned)
     );
   });
 
@@ -68,8 +66,7 @@ describe('Room leave & rejoin ticket persistence', () => {
       password: '123456',
     });
     const joinedLinh = await roomService.joinRoom('HOI88');
-    const chosenLinh = joinedLinh.gameState.candidateTickets[0]!;
-    await roomService.selectTicket('HOI88', chosenLinh.id);
+    const assignedLinh = joinedLinh.gameState.myTickets[0]!;
     await roomService.leaveRoom('HOI88');
 
     // Người chơi khác vào phòng trong lúc Mỹ Linh tạm rời
@@ -78,10 +75,11 @@ describe('Room leave & rejoin ticket persistence', () => {
       password: '123456',
     });
     const joinedMinh = await roomService.joinRoom('HOI88');
-    const minhSigs = new Set(
-      joinedMinh.gameState.candidateTickets.map((t) => getTicketSignature(t))
+    expect(joinedMinh.gameState.myTickets).toHaveLength(1);
+    const assignedMinh = joinedMinh.gameState.myTickets[0]!;
+    expect(getTicketSignature(assignedMinh)).not.toBe(
+      getTicketSignature(assignedLinh)
     );
-    expect(minhSigs.has(getTicketSignature(chosenLinh))).toBe(false);
 
     // Mỹ Linh quay lại vẫn nhận lại đúng tờ của mình
     await authService.login({
@@ -91,12 +89,12 @@ describe('Room leave & rejoin ticket persistence', () => {
     const rejoinedLinh = await roomService.joinRoom('HOI88');
     expect(rejoinedLinh.gameState.myTickets).toHaveLength(1);
     expect(getTicketSignature(rejoinedLinh.gameState.myTickets[0]!)).toBe(
-      getTicketSignature(chosenLinh)
+      getTicketSignature(assignedLinh)
     );
   });
 
   it('giữ nguyên tờ Lô Tô và số đã đánh dấu khi rời phòng đang chơi rồi quay lại', async () => {
-    // Chủ phòng (Tuấn Minh) tạo phòng nhưng không chọn tờ Lô Tô
+    // Chủ phòng (Tuấn Minh) tạo phòng nhưng không nhận tờ Lô Tô
     await authService.login({
       email: 'minh@lotophohoi.vn',
       password: '123456',
@@ -114,14 +112,15 @@ describe('Room leave & rejoin ticket persistence', () => {
     expect(created.gameState.candidateTickets).toHaveLength(0);
     expect(created.gameState.myTickets).toHaveLength(0);
 
-    // Người chơi (Mỹ Linh) vào phòng, chọn tờ và chế độ thủ công
+    // Người chơi (Mỹ Linh) vào phòng -> được cấp sẵn 1 tờ và đổi sang chế độ thủ công
     const { user: linh } = await authService.login({
       email: 'linh@lotophohoi.vn',
       password: '123456',
     });
     const joinedLinh = await roomService.joinRoom(roomCode);
-    const chosen = joinedLinh.gameState.candidateTickets[2]!;
-    await roomService.selectTicket(roomCode, chosen.id);
+    expect(joinedLinh.gameState.candidateTickets).toHaveLength(0);
+    expect(joinedLinh.gameState.myTickets).toHaveLength(1);
+    const assigned = joinedLinh.gameState.myTickets[0]!;
     await roomService.updateSetup(roomCode, { ticketCount: 1, markMode: 'manual' });
 
     // Chủ phòng bắt đầu ván và hô 1 số
@@ -144,8 +143,8 @@ describe('Room leave & rejoin ticket persistence', () => {
       roomCode,
       matchId: playingState.gameState.matchId,
       roomStatus: 'playing',
-      selectedTicket: chosen,
-      candidateTickets: playingState.gameState.candidateTickets,
+      selectedTicket: assigned,
+      candidateTickets: [],
       markMode: 'manual',
       markedNumbers: [called],
     });
@@ -156,7 +155,7 @@ describe('Room leave & rejoin ticket persistence', () => {
     expect(rejoined.room.status).toBe('playing');
     expect(rejoined.gameState.myTickets).toHaveLength(1);
     expect(getTicketSignature(rejoined.gameState.myTickets[0]!)).toBe(
-      getTicketSignature(chosen)
+      getTicketSignature(assigned)
     );
     expect(rejoined.gameState.myMarkedNumbers).toContain(called);
 

@@ -6,7 +6,6 @@ import type {
 } from '../types';
 import { USE_MOCK, ServiceError, apiRequest } from './apiClient';
 import {
-  assignUniqueCandidatesForPlayer,
   buildRoomDetail,
   checkBotWinnersAfterCall,
   collectRoomTicketSignatures,
@@ -248,14 +247,11 @@ class MockGameService implements IGameService {
         p.ticketCount = 0;
         room.ticketsByUser[p.userId] = [];
         room.candidateTicketsByUser[p.userId] = [];
-      } else if (p.isBot) {
+      } else {
         p.ticketCount = 1;
         const used = collectRoomTicketSignatures(room);
         room.ticketsByUser[p.userId] = generateUniqueTickets(1, used);
-      } else {
-        p.ticketCount = 1;
-        room.ticketsByUser[p.userId] = [];
-        assignUniqueCandidatesForPlayer(room, p.userId, false);
+        room.candidateTicketsByUser[p.userId] = [];
       }
       syncRoomPlayerSnapshot(room, p.userId);
     }

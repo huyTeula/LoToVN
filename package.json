@@ -12,7 +12,9 @@
   },
   "dependencies": {
     "@microsoft/signalr": "^11.0.0",
+    "@types/qrcode": "^1.5.6",
     "lucide-react": "^1.91.0",
+    "qrcode": "^1.5.4",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "react-router-dom": "^7.18.7"

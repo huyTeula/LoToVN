@@ -31,7 +31,7 @@ describe('Host number calling, player Kinh pause, and restart/close flow', () =>
     expect(created.gameState.myTickets).toHaveLength(0);
     expect(created.players.find((p) => p.isHost)?.ticketCount).toBe(0);
     await expect(roomService.refreshCandidateTickets(code)).rejects.toThrow(
-      /Chủ phòng không sử dụng tờ/i
+      /tự động cấp tờ/i
     );
 
     await roomService.startMatch(code);
@@ -79,15 +79,15 @@ describe('Host number calling, player Kinh pause, and restart/close flow', () =>
     const roomRecord = db.rooms.find((r) => r.summary.code === code)!;
     roomRecord.players = roomRecord.players.filter((p) => !p.isBot);
 
-    // Người chơi Tuấn Minh vào phòng và chọn 1 trong 4 tờ Lô Tô
+    // Người chơi Tuấn Minh vào phòng -> hệ thống tự động cấp 1 tờ Lô Tô riêng
     await authService.login({
       email: 'minh@lotophohoi.vn',
       password: '123456',
     });
     const joinedMinh = await roomService.joinRoom(code);
-    expect(joinedMinh.gameState.candidateTickets).toHaveLength(4);
-    const chosen = joinedMinh.gameState.candidateTickets[0]!;
-    await roomService.selectTicket(code, chosen.id);
+    expect(joinedMinh.gameState.candidateTickets).toHaveLength(0);
+    expect(joinedMinh.gameState.myTickets).toHaveLength(1);
+    const chosen = joinedMinh.gameState.myTickets[0]!;
 
     // Đổi chế độ đánh dấu thủ công/tự động
     const updatedSetup = await roomService.updateSetup(code, {
@@ -134,19 +134,21 @@ describe('Host number calling, player Kinh pause, and restart/close flow', () =>
     });
     await expect(gameService.callNumber(code, 89)).rejects.toThrow();
 
-    // Host chọn Bắt đầu lại -> phòng quay về waiting; Host không có tờ còn player có 4 tờ mới
+    // Host chọn Bắt đầu lại -> phòng quay về waiting; Host không có tờ còn player được cấp ngay 1 tờ mới
     await gameService.resetForNewRound(code);
     const hostRestarted = await roomService.getRoom(code);
     expect(hostRestarted.room.status).toBe('waiting');
     expect(hostRestarted.gameState.calledNumbers).toHaveLength(0);
     expect(hostRestarted.gameState.candidateTickets).toHaveLength(0);
+    expect(hostRestarted.gameState.myTickets).toHaveLength(0);
 
     await authService.login({
       email: 'minh@lotophohoi.vn',
       password: '123456',
     });
     const playerRestarted = await roomService.getRoom(code);
-    expect(playerRestarted.gameState.candidateTickets).toHaveLength(4);
+    expect(playerRestarted.gameState.candidateTickets).toHaveLength(0);
+    expect(playerRestarted.gameState.myTickets).toHaveLength(1);
   });
 
   it('hỗ trợ giới hạn tối đa 200 người chơi trong 1 phòng và giới hạn giá trị vượt quá 200', async () => {

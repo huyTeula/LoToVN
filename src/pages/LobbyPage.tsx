@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { Bot, Check, Crown, Dices, Play, Plus, Power, RefreshCw } from 'lucide-react';
-import { getTicketSignature } from '../game/rules';
+import { Bot, Crown, Play, Plus, Power } from 'lucide-react';
 import { LotoBall } from '../components/LotoBall';
 import { LotoTicket } from '../components/LotoTicket';
 import { ConfirmModal, ConnectionBanner, ReportModal } from '../components/Modals';
@@ -16,7 +15,6 @@ import { useApp } from '../store/AppContext';
 import { getCallModeLabel, getSpeedLabel } from '../utils/format';
 import type {
   HubConnectionState,
-  LotoTicket as LotoTicketModel,
   MarkMode,
   RoomDetail,
 } from '../types';
@@ -39,33 +37,27 @@ export function LobbyPage() {
   const [error, setError] = useState<string | null>(null);
   const [needsPassword, setNeedsPassword] = useState(false);
   const [passwordInput, setPasswordInput] = useState('');
-  const [isChangingTicket, setIsChangingTicket] = useState(false);
-  const [refreshingCandidates, setRefreshingCandidates] = useState(false);
   const [addingBot, setAddingBot] = useState(false);
   const [closeConfirmOpen, setCloseConfirmOpen] = useState(false);
-  const [restoredTicket, setRestoredTicket] = useState<LotoTicketModel | null>(null);
   const [connState, setConnState] = useState<HubConnectionState>('connected');
   const [mobileTab, setMobileTab] = useState<'main' | 'players'>('main');
-  const [activeCandidateIdx, setActiveCandidateIdx] = useState(0);
   const [reportTarget, setReportTarget] = useState<{
     id: string;
     name: string;
   } | null>(null);
 
   const restoreSavedLobbyStateIfNeeded = useCallback(
-    async (
-      joined: RoomDetail
-    ): Promise<{ detail: RoomDetail; fallbackTicket: LotoTicketModel | null }> => {
-      if (!user) return { detail: joined, fallbackTicket: null };
+    async (joined: RoomDetail): Promise<RoomDetail> => {
+      if (!user) return joined;
       const saved = readActiveRoomSessionForUser(user.id);
       if (!saved || saved.roomCode !== joined.room.code || joined.room.status !== 'waiting') {
-        return { detail: joined, fallbackTicket: null };
+        return joined;
       }
 
       let current = joined;
       const meInRoom = current.players.find((p) => p.userId === user.id);
       if (meInRoom?.isHost) {
-        return { detail: current, fallbackTicket: null };
+        return current;
       }
 
       if (meInRoom && saved.markMode !== meInRoom.markMode) {
@@ -79,27 +71,7 @@ export function LobbyPage() {
         }
       }
 
-      if (current.gameState.myTickets.length === 0 && saved.selectedTicket) {
-        const savedSig = getTicketSignature(saved.selectedTicket);
-        const matchedCandidate = current.gameState.candidateTickets.find(
-          (t) => t.id === saved.selectedTicket?.id || getTicketSignature(t) === savedSig
-        );
-        if (matchedCandidate) {
-          try {
-            current = await roomService.selectTicket(
-              current.room.code,
-              matchedCandidate.id
-            );
-          } catch {
-            // Bỏ qua nếu tờ đã bị chọn bởi người khác
-          }
-        }
-      }
-
-      const fallbackTicket =
-        current.gameState.myTickets.length === 0 ? saved.selectedTicket : null;
-
-      return { detail: current, fallbackTicket };
+      return current;
     },
     [user]
   );
@@ -110,12 +82,9 @@ export function LobbyPage() {
     clearExplicitRoomLeave();
     try {
       const joinedRaw = await roomService.joinRoom(code);
-      const { detail: joined, fallbackTicket } =
-        await restoreSavedLobbyStateIfNeeded(joinedRaw);
+      const joined = await restoreSavedLobbyStateIfNeeded(joinedRaw);
       setDetail(joined);
-      setRestoredTicket(fallbackTicket);
       setNeedsPassword(false);
-      setIsChangingTicket(joined.gameState.myTickets.length === 0 && !fallbackTicket);
 
       if (joined.room.status === 'finished') {
         clearActiveRoomSession();
@@ -167,12 +136,12 @@ export function LobbyPage() {
       roomStatus: detail.room.status,
       selectedTicket: mePlayer.isHost
         ? null
-        : detail.gameState.myTickets[0] ?? restoredTicket ?? null,
-      candidateTickets: mePlayer.isHost ? [] : detail.gameState.candidateTickets,
+        : detail.gameState.myTickets[0] ?? null,
+      candidateTickets: [],
       markMode: mePlayer.markMode ?? 'auto',
       markedNumbers: mePlayer.isHost ? [] : preservedMarked,
     });
-  }, [detail, user, restoredTicket]);
+  }, [detail, user]);
 
   useEffect(() => {
     if (!detail || !user) return;
@@ -258,12 +227,9 @@ export function LobbyPage() {
     e.preventDefault();
     try {
       const joinedRaw = await roomService.joinRoom(code, { password: passwordInput });
-      const { detail: joined, fallbackTicket } =
-        await restoreSavedLobbyStateIfNeeded(joinedRaw);
+      const joined = await restoreSavedLobbyStateIfNeeded(joinedRaw);
       setDetail(joined);
-      setRestoredTicket(fallbackTicket);
       setNeedsPassword(false);
-      setIsChangingTicket(joined.gameState.myTickets.length === 0 && !fallbackTicket);
       if (joined.room.status === 'playing') {
         navigate(`/rooms/${joined.room.code}/play`, { replace: true });
       }
@@ -332,13 +298,7 @@ export function LobbyPage() {
   const me = detail.players.find((p) => p.userId === user.id);
   const isHost = Boolean(me?.isHost);
   const canStart = isHost || detail.room.hostId.startsWith('bot_');
-  const selectedTicket = isHost ? null : detail.gameState.myTickets[0] ?? restoredTicket;
-  const candidateTickets = isHost ? [] : detail.gameState.candidateTickets;
-  const safeCandidateIdx = Math.min(
-    activeCandidateIdx,
-    Math.max(0, candidateTickets.length - 1)
-  );
-  const showPicker = !isHost && (isChangingTicket || !selectedTicket);
+  const assignedTicket = isHost ? null : detail.gameState.myTickets[0] ?? null;
   const nonHostPlayers = detail.players.filter((p) => !p.isHost);
   const readyTicketCount = nonHostPlayers.filter((p) => p.ticketCount > 0).length;
   const botPlayerCount = nonHostPlayers.filter((p) => p.isBot).length;
@@ -348,40 +308,6 @@ export function LobbyPage() {
     detail.room.status === 'waiting' &&
     botPlayerCount < MAX_PLAYER_BOTS_PER_ROOM &&
     detail.players.length < detail.room.maxPlayers;
-
-  const handleSelectTicket = async (ticketId: string) => {
-    try {
-      const updated = await roomService.selectTicket(detail.room.code, ticketId);
-      setDetail(updated);
-      setRestoredTicket(null);
-      setIsChangingTicket(false);
-      setMobileTab('main');
-      showToast('Đã chọn tờ Lô Tô!', 'success');
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Không chọn được tờ.', 'error');
-    }
-  };
-
-  const handleRefreshCandidates = async () => {
-    if (refreshingCandidates) return;
-    setRefreshingCandidates(true);
-    try {
-      const next = await roomService.refreshCandidateTickets(detail.room.code);
-      setDetail((prev) =>
-        prev
-          ? {
-              ...prev,
-              gameState: { ...prev.gameState, candidateTickets: next },
-            }
-          : prev
-      );
-      setActiveCandidateIdx(0);
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Không thể đổi bộ lựa chọn.', 'error');
-    } finally {
-      setRefreshingCandidates(false);
-    }
-  };
 
   const handleMarkModeChange = async (markMode: MarkMode) => {
     try {
@@ -451,11 +377,7 @@ export function LobbyPage() {
     }
   };
 
-  const mainMobileTabLabel = isHost
-    ? 'Điều phối'
-    : showPicker
-    ? 'Chọn tờ (4)'
-    : 'Tờ đã chọn';
+  const mainMobileTabLabel = isHost ? 'Điều phối' : 'Tờ Lô Tô';
 
   return (
     <>
@@ -511,7 +433,7 @@ export function LobbyPage() {
                     Bảng điều phối Chủ phòng
                   </h1>
                   <p className="text-[11px] sm:text-sm text-stone-600 dark:text-stone-400 leading-snug sm:leading-relaxed">
-                    Bạn là Chủ phòng nên sẽ không chọn tờ Lô Tô. Bấm bắt đầu để chọn &amp; hô số trên bảng 1–90.
+                    Bạn là Chủ phòng nên sẽ không nhận tờ Lô Tô. Bấm bắt đầu để chọn &amp; hô số trên bảng 1–90.
                   </p>
                 </div>
               </div>
@@ -519,7 +441,7 @@ export function LobbyPage() {
               <div className="grid grid-cols-3 gap-1.5 sm:gap-3">
                 <div className="rounded-xl bg-stone-50 dark:bg-stone-900/70 border border-stone-200/80 dark:border-stone-800 p-2 sm:p-3">
                   <div className="text-[10px] sm:text-[11px] text-stone-500 dark:text-stone-400 truncate">
-                    Đã chọn tờ
+                    Đã nhận tờ
                   </div>
                   <div className="text-sm sm:text-lg font-bold tabular-nums mt-0.5 text-stone-900 dark:text-stone-100">
                     {readyTicketCount} / {nonHostPlayers.length}
@@ -632,134 +554,8 @@ export function LobbyPage() {
               />
             </div>
           </div>
-        ) : showPicker ? (
-          /* Giao diện chọn 1 trong 4 tờ Lô Tô (1 tờ/màn trên mobile qua tab #1..#4, lưới 2x2 trên sm+) */
-          <div className="flex-1 min-h-0 grid grid-cols-1 md:grid-cols-[minmax(0,1fr)_240px] lg:grid-cols-[minmax(0,1fr)_270px] gap-2.5 sm:gap-4 items-stretch md:items-start">
-            <div
-              className={cn(
-                'min-w-0 min-h-0 rounded-2xl bg-white dark:bg-[#1F1A18] border border-stone-200 dark:border-stone-800 p-2.5 sm:p-4 flex flex-col justify-between sm:block space-y-2 sm:space-y-4 shadow-sm overflow-hidden md:overflow-visible',
-                mobileTab === 'players' && 'hidden md:block'
-              )}
-            >
-              <div className="shrink-0 flex flex-row items-center justify-between gap-2">
-                <div className="min-w-0">
-                  <h1 className="font-display text-sm sm:text-xl font-bold leading-snug truncate">
-                    Chọn tờ Lô Tô (4 mẫu)
-                  </h1>
-                  <p className="hidden sm:block text-xs text-stone-500 dark:text-stone-400">
-                    Mỗi tờ có cách sắp xếp riêng, không trùng với người chơi khác trong phòng.
-                  </p>
-                </div>
-
-                <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-                  <button
-                    type="button"
-                    disabled={refreshingCandidates}
-                    onClick={() => void handleRefreshCandidates()}
-                    className="min-h-[30px] sm:min-h-[38px] px-2.5 sm:px-3 rounded-lg sm:rounded-xl border border-stone-300 dark:border-stone-700 text-[11px] sm:text-xs font-semibold inline-flex items-center gap-1 hover:bg-stone-100 dark:hover:bg-stone-800 whitespace-nowrap"
-                  >
-                    <RefreshCw
-                      className={cn('w-3 h-3 sm:w-3.5 sm:h-3.5', refreshingCandidates && 'animate-spin')}
-                    />
-                    <span>Đổi 4 tờ</span>
-                  </button>
-
-                  {selectedTicket && (
-                    <button
-                      type="button"
-                      onClick={() => setIsChangingTicket(false)}
-                      className="min-h-[30px] sm:min-h-[38px] px-2.5 sm:px-3 rounded-lg sm:rounded-xl border border-stone-300 dark:border-stone-700 text-[11px] sm:text-xs font-semibold whitespace-nowrap"
-                    >
-                      Quay lại
-                    </button>
-                  )}
-                </div>
-              </div>
-
-              {/* Bộ chọn nhanh 4 tờ trên màn hình điện thoại nhỏ (< sm) */}
-              {candidateTickets.length > 0 && (
-                <div className="sm:hidden shrink-0 grid grid-cols-4 gap-1 p-1 rounded-xl bg-stone-100 dark:bg-stone-900">
-                  {candidateTickets.map((ticket, idx) => (
-                    <button
-                      key={ticket.id}
-                      type="button"
-                      onClick={() => setActiveCandidateIdx(idx)}
-                      className={cn(
-                        'min-h-[28px] rounded-lg text-[11px] font-bold transition-colors',
-                        safeCandidateIdx === idx
-                          ? 'bg-red-700 text-white shadow-xs'
-                          : 'text-stone-600 dark:text-stone-300'
-                      )}
-                    >
-                      Mẫu #{idx + 1}
-                    </button>
-                  ))}
-                </div>
-              )}
-
-              <div className="sm:grid sm:grid-cols-2 sm:gap-4 flex-1 min-h-0 flex flex-col justify-center">
-                {candidateTickets.map((ticket, idx) => {
-                  const isCurrentSelected = selectedTicket?.id === ticket.id;
-                  return (
-                    <div
-                      key={ticket.id}
-                      className={cn(
-                        'rounded-xl p-1 sm:p-1.5 transition-all border-2 min-w-0',
-                        idx !== safeCandidateIdx && 'hidden sm:block',
-                        isCurrentSelected
-                          ? 'border-emerald-600 bg-emerald-50/40 dark:bg-emerald-950/20'
-                          : 'border-transparent hover:border-red-300 dark:hover:border-amber-600'
-                      )}
-                    >
-                      <LotoTicket
-                        ticket={ticket}
-                        index={idx}
-                        calledNumbers={[]}
-                        markedNumbers={new Set()}
-                        markMode="auto"
-                        interactive={false}
-                        compact
-                      />
-                      <button
-                        type="button"
-                        onClick={() => void handleSelectTicket(ticket.id)}
-                        className={cn(
-                          'mt-1.5 sm:mt-2 w-full min-h-[36px] sm:min-h-[38px] rounded-lg text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors',
-                          isCurrentSelected
-                            ? 'bg-emerald-700 text-white'
-                            : 'bg-red-700 hover:bg-red-800 text-white'
-                        )}
-                      >
-                        <Check className="w-3.5 h-3.5" />
-                        <span>
-                          {isCurrentSelected ? 'Đang chọn tờ này' : `Chọn tờ #${idx + 1}`}
-                        </span>
-                      </button>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-
-            <div
-              className={cn(
-                'min-w-0 min-h-0 flex flex-col',
-                mobileTab !== 'players' && 'hidden md:block'
-              )}
-            >
-              <RoomPlayersPanel
-                room={detail.room}
-                players={detail.players}
-                currentUserId={user.id}
-                isCurrentUserHost={isHost}
-                onKickPlayer={(id) => void handleKick(id)}
-                onReportPlayer={(id, name) => setReportTarget({ id, name })}
-                onCloseRoom={() => setCloseConfirmOpen(true)}
-              />
-            </div>
-          </div>
         ) : (
-          /* Giao diện 3 cột gọn khi người chơi đã chọn xong tờ Lô Tô */
+          /* Giao diện 3 cột gọn: hệ thống tự cấp sẵn 1 tờ Lô Tô không trùng cho người chơi */
           <div className="flex-1 min-h-0 grid grid-cols-1 md:grid-cols-[235px_minmax(0,1fr)_225px] lg:grid-cols-[275px_minmax(0,1fr)_270px] gap-2.5 lg:gap-4 items-stretch md:items-start">
             {/* Cột trái: Cụm số vừa gọi + Cụm lịch sử số đã gọi (chỉ hiển thị trên desktop khi đang chờ) */}
             <div className="hidden md:block min-w-0 space-y-3 order-2 md:order-1">
@@ -767,7 +563,7 @@ export function LobbyPage() {
               <NumberBoard calledNumbers={[]} lastNumber={null} />
             </div>
 
-            {/* Cột giữa: Tờ Lô Tô đã chọn nằm ngay giữa màn hình */}
+            {/* Cột giữa: Tờ Lô Tô được cấp tự động nằm ngay giữa màn hình */}
             <div
               className={cn(
                 'min-w-0 min-h-0 flex flex-col justify-center order-1 md:order-2',
@@ -775,9 +571,9 @@ export function LobbyPage() {
               )}
             >
               <div className="w-full max-w-[460px] mx-auto space-y-2 sm:space-y-3">
-                {selectedTicket && (
+                {assignedTicket && (
                   <LotoTicket
-                    ticket={selectedTicket}
+                    ticket={assignedTicket}
                     index={0}
                     calledNumbers={[]}
                     markedNumbers={new Set()}
@@ -786,16 +582,7 @@ export function LobbyPage() {
                   />
                 )}
 
-                <div className="rounded-2xl bg-white dark:bg-[#1F1A18] border border-stone-200 dark:border-stone-800 p-2 sm:p-2.5 shadow-sm grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setIsChangingTicket(true)}
-                    className="min-h-[34px] sm:min-h-[38px] px-2.5 sm:px-3 rounded-lg sm:rounded-xl border border-stone-300 dark:border-stone-700 text-[11px] sm:text-xs font-semibold inline-flex items-center justify-center gap-1.5 hover:bg-stone-100 dark:hover:bg-stone-800 whitespace-nowrap"
-                  >
-                    <Dices className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-red-700 dark:text-amber-400 shrink-0" />
-                    <span>Đổi tờ lô tô</span>
-                  </button>
-
+                <div className="rounded-2xl bg-white dark:bg-[#1F1A18] border border-stone-200 dark:border-stone-800 p-2 sm:p-2.5 shadow-sm flex flex-wrap items-center justify-between gap-2">
                   <div className="grid grid-cols-2 p-0.5 sm:p-1 rounded-lg sm:rounded-xl bg-stone-100 dark:bg-stone-900">
                     <button
                       type="button"
@@ -823,19 +610,19 @@ export function LobbyPage() {
                     </button>
                   </div>
 
-                  <div className="col-span-2 sm:col-span-1 flex items-center justify-center sm:justify-end gap-2 sm:ml-auto">
+                  <div className="flex items-center justify-center sm:justify-end gap-2 ml-auto">
                     {canStart ? (
                       <button
                         type="button"
                         onClick={() => void handleStart()}
-                        className="w-full sm:w-auto min-h-[34px] sm:min-h-[38px] px-3.5 sm:px-4 rounded-lg sm:rounded-xl bg-red-700 hover:bg-red-800 text-white text-[11px] sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
+                        className="min-h-[34px] sm:min-h-[38px] px-3.5 sm:px-4 rounded-lg sm:rounded-xl bg-red-700 hover:bg-red-800 text-white text-[11px] sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
                       >
                         <Play className="w-3 h-3 sm:w-3.5 sm:h-3.5 fill-current" />
                         <span>{t.room.startGame}</span>
                       </button>
                     ) : (
-                      <span className="text-[11px] sm:text-xs font-medium text-emerald-700 dark:text-emerald-400 text-center sm:text-right py-1">
-                        Đã sẵn sàng · Đang chờ chủ phòng bắt đầu
+                      <span className="text-[11px] sm:text-xs font-medium text-emerald-700 dark:text-emerald-400 text-right py-1">
+                        Đã cấp tờ riêng · Chờ chủ phòng bắt đầu
                       </span>
                     )}
                   </div>

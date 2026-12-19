@@ -6,8 +6,8 @@ Tài liệu này mô tả chính xác mọi REST API, SignalR Hub, sự kiện r
 
 - **Same-Origin**: Frontend và Backend phục vụ cùng origin (`wwwroot` hoặc Vite proxy `/api` & `/hubs`). Mọi URL là đường dẫn tương đối.
 - **Xác thực**: Cookie-based Authentication (`HttpOnly`, `SameSite=Lax` hoặc `Strict`, `credentials: 'same-origin'`). Frontend không lưu token trong `localStorage`.
-- **Không trùng tờ Lô Tô trong cùng phòng**: Backend phải đảm bảo toàn bộ tờ Lô Tô đang hiển thị để chọn (`candidateTickets`, mỗi người chơi thường 4 lựa chọn) và tờ đã chọn (`myTickets`) của mọi người chơi trong cùng một phòng đều có cách sắp xếp khác nhau hoàn toàn.
-- **Vai trò Chủ phòng (Host)**: Chủ phòng chỉ điều phối ván đấu (bắt đầu, chọn/hô số, mời ra, bắt đầu lại, kết thúc phòng), **không chọn tờ Lô Tô và không tham gia báo KINH** (`ticketCount = 0`, `myTickets = []`, `candidateTickets = []`).
+- **Không trùng tờ Lô Tô trong cùng phòng**: Ngay khi người chơi (không phải Chủ phòng) tham gia phòng (`join`) hoặc khi bắt đầu ván mới, backend tự động cấp cho người chơi **1 tờ Lô Tô duy nhất** (`myTickets`, `candidateTickets = []`) đảm bảo khác biệt hoàn toàn với mọi người chơi khác trong cùng phòng.
+- **Vai trò Chủ phòng (Host)**: Chủ phòng chỉ điều phối ván đấu (bắt đầu, chọn/hô số, mời ra, bắt đầu lại, kết thúc phòng), **không nhận tờ Lô Tô và không tham gia báo KINH** (`ticketCount = 0`, `myTickets = []`, `candidateTickets = []`).
 - **Tự động sẵn sàng khi vào phòng**: Khi người chơi tham gia phòng (`join`), server mặc định đặt `isReady = true`. Chỉ chủ phòng (`isHost === true`) mới có quyền bấm bắt đầu ván đấu (`POST /api/rooms/{code}/start`).
 - **Thứ tự danh sách người chơi**: `players` trong `RoomDetail` ưu tiên đưa Host (`isHost === true`) lên vị trí đầu tiên.
 - **Định dạng lỗi chuẩn** (`application/json` cho các mã `4xx`/`5xx`):
