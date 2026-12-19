@@ -18,6 +18,19 @@ import {
   isBotModeEnabled,
   pickNextBotPlayerForRoom,
 } from './botScript';
+import { ensureAnonymousAuth, isFirebaseConfigured } from './firebase';
+import {
+  addBotPlayersFirestore,
+  closeRoomFirestore,
+  createRoomFirestore,
+  getRoomFirestore,
+  joinRoomFirestore,
+  kickPlayerFirestore,
+  leaveRoomFirestore,
+  listPublicRoomsFirestore,
+  startMatchFirestore,
+  updatePlayerSetupFirestore,
+} from './firebaseRoomStore';
 import {
   buildRoomDetail,
   collectRoomTicketSignatures,
@@ -137,17 +150,47 @@ function findRoomOrThrow(code: string): MockRoomRecord {
   return room;
 }
 
+function isLocalBotHostedRoom(code: string): boolean {
+  const db = getMockDb();
+  const normalized = code.trim().toUpperCase();
+  const room = db.rooms.find((r) => r.summary.code.toUpperCase() === normalized);
+  return Boolean(room && room.summary.hostId.startsWith('bot_'));
+}
+
 class MockRoomService implements IRoomService {
   async listPublicRooms(): Promise<RoomSummary[]> {
     const db = getMockDb();
-    return db.rooms
+    const localRooms = db.rooms
       .filter((r) => r.summary.isPublic)
       .map((r) => ({ ...r.summary, playerCount: r.players.length }));
+
+    if (!isFirebaseConfigured) {
+      return localRooms;
+    }
+
+    try {
+      const remoteRooms = await listPublicRoomsFirestore();
+      const seen = new Set(remoteRooms.map((r) => r.code.toUpperCase()));
+      const localBotOnly = localRooms.filter(
+        (r) => r.hostId.startsWith('bot_') && !seen.has(r.code.toUpperCase())
+      );
+      return [...localBotOnly, ...remoteRooms];
+    } catch {
+      return localRooms;
+    }
   }
 
   async getRoom(code: string): Promise<RoomDetail> {
     const db = getMockDb();
     const user = getActiveMockUser(db);
+
+    if (isFirebaseConfigured && !isLocalBotHostedRoom(code)) {
+      const remote = await getRoomFirestore(code, user?.id ?? null);
+      if (remote) {
+        return remote;
+      }
+    }
+
     const room = findRoomOrThrow(code);
     return buildRoomDetail(room, user?.id ?? null);
   }
@@ -157,6 +200,20 @@ class MockRoomService implements IRoomService {
     const user = getActiveMockUser(db);
     if (!user) {
       throw new ServiceError('Vui lòng nhập tên hiển thị để tạo phòng.', 'UNAUTHORIZED', 401);
+    }
+
+    if (isFirebaseConfigured) {
+      const fbUser = await ensureAnonymousAuth();
+      if (fbUser) {
+        const syncedUser = user.isGuest && user.id !== fbUser.uid
+          ? { ...user, id: fbUser.uid }
+          : user;
+        if (syncedUser !== user) {
+          db.guestUser = syncedUser;
+          saveMockDb(db);
+        }
+        return createRoomFirestore(req, syncedUser);
+      }
     }
 
     const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -227,6 +284,24 @@ class MockRoomService implements IRoomService {
     if (!user) {
       throw new ServiceError('Vui lòng nhập tên hiển thị trước khi vào phòng.', 'UNAUTHORIZED', 401);
     }
+
+    if (isFirebaseConfigured && !isLocalBotHostedRoom(code)) {
+      const fbUser = await ensureAnonymousAuth();
+      if (fbUser) {
+        const syncedUser = user.isGuest && user.id !== fbUser.uid
+          ? { ...user, id: fbUser.uid }
+          : user;
+        if (syncedUser !== user) {
+          db.guestUser = syncedUser;
+          saveMockDb(db);
+        }
+        const remote = await joinRoomFirestore(code, syncedUser, req?.password);
+        if (remote) {
+          return remote;
+        }
+      }
+    }
+
     const room = findRoomOrThrow(code);
 
     const hostSnapshot = room.playerSnapshots?.[user.id];
@@ -398,6 +473,13 @@ class MockRoomService implements IRoomService {
   }
 
   async leaveRoom(code: string): Promise<void> {
+    if (isFirebaseConfigured && !isLocalBotHostedRoom(code)) {
+      const fbUser = await ensureAnonymousAuth();
+      if (fbUser) {
+        await leaveRoomFirestore(code);
+        return;
+      }
+    }
     const db = getMockDb();
     const user = getActiveMockUser(db);
     if (!user) return;
@@ -436,6 +518,13 @@ class MockRoomService implements IRoomService {
   }
 
   async updateSetup(code: string, req: UpdatePlayerSetupRequest): Promise<RoomDetail> {
+    if (isFirebaseConfigured && !isLocalBotHostedRoom(code)) {
+      const fbUser = await ensureAnonymousAuth();
+      if (fbUser) {
+        const remote = await updatePlayerSetupFirestore(code, req.markMode);
+        if (remote) return remote;
+      }
+    }
     const db = getMockDb();
     const user = getActiveMockUser(db);
     if (!user) throw new ServiceError('Vui lòng nhập tên hiển thị.', 'UNAUTHORIZED', 401);
@@ -481,6 +570,13 @@ class MockRoomService implements IRoomService {
         'BOT_MODE_DISABLED',
         400
       );
+    }
+    if (isFirebaseConfigured && !isLocalBotHostedRoom(code)) {
+      const fbUser = await ensureAnonymousAuth();
+      if (fbUser) {
+        const remote = await addBotPlayersFirestore(code, count);
+        if (remote) return remote;
+      }
     }
     const db = getMockDb();
     const user = getActiveMockUser(db);
@@ -535,6 +631,13 @@ class MockRoomService implements IRoomService {
   }
 
   async kickPlayer(code: string, targetUserId: string): Promise<void> {
+    if (isFirebaseConfigured && !isLocalBotHostedRoom(code)) {
+      const fbUser = await ensureAnonymousAuth();
+      if (fbUser) {
+        await kickPlayerFirestore(code, targetUserId);
+        return;
+      }
+    }
     const db = getMockDb();
     const user = getActiveMockUser(db);
     if (!user) throw new ServiceError('Vui lòng nhập tên hiển thị.', 'UNAUTHORIZED', 401);
@@ -555,6 +658,15 @@ class MockRoomService implements IRoomService {
   }
 
   async closeRoom(code: string): Promise<void> {
+    if (isFirebaseConfigured && !isLocalBotHostedRoom(code)) {
+      const fbUser = await ensureAnonymousAuth();
+      if (fbUser) {
+        await closeRoomFirestore(code);
+        clearActiveRoomSession();
+        clearExplicitRoomLeave();
+        return;
+      }
+    }
     const db = getMockDb();
     const user = getActiveMockUser(db);
     if (!user) throw new ServiceError('Vui lòng nhập tên hiển thị.', 'UNAUTHORIZED', 401);
@@ -569,6 +681,13 @@ class MockRoomService implements IRoomService {
   }
 
   async startMatch(code: string): Promise<void> {
+    if (isFirebaseConfigured && !isLocalBotHostedRoom(code)) {
+      const fbUser = await ensureAnonymousAuth();
+      if (fbUser) {
+        await startMatchFirestore(code);
+        return;
+      }
+    }
     const db = getMockDb();
     const user = getActiveMockUser(db);
     if (!user) throw new ServiceError('Vui lòng nhập tên hiển thị.', 'UNAUTHORIZED', 401);

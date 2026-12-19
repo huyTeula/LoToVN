@@ -4,6 +4,7 @@ import { useApp } from '../store/AppContext';
 import type { RoomPlayer, RoomSummary } from '../types';
 import { cn } from '../utils/cn';
 import { getCallModeLabel, getSpeedLabel } from '../utils/format';
+import { buildRoomJoinUrl } from '../utils/roomUrl';
 import { Avatar } from './Avatar';
 import { RoomQrOverlay } from './RoomQrView';
 
@@ -38,7 +39,7 @@ export function RoomPlayersPanel({
   });
 
   const handleCopy = async () => {
-    const joinUrl = `${window.location.origin}/rooms/${encodeURIComponent(room.code)}`;
+    const joinUrl = buildRoomJoinUrl(room.code);
     try {
       await navigator.clipboard.writeText(joinUrl);
       setCopied(true);

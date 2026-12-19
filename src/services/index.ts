@@ -12,3 +12,9 @@ export {
   type NumberCalledEvent,
   type PlayerKinhFailedEvent,
 } from './gameHub';
+export {
+  FIREBASE_PROJECT_ID,
+  FIRESTORE_DATABASE_ID,
+  isFirebaseConfigured,
+  getFirebaseAnonAuthStatus,
+} from './firebase';

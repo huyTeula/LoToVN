@@ -363,7 +363,7 @@ export function ensureTwoBotHostedRooms(
   return created;
 }
 
-export function pickNextBotPlayerForRoom(room: MockRoomRecord): RoomPlayer {
+export function pickNextBotPlayerForRoom(room: Pick<MockRoomRecord, 'players'>): RoomPlayer {
   const existingNames = new Set(room.players.map((p) => p.displayName));
   const persona =
     PLAYER_BOT_PERSONAS.find((p) => !existingNames.has(p.displayName)) ??

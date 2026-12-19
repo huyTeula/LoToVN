@@ -1,0 +1,248 @@
+{
+  "entities": {
+    "Room": {
+      "title": "LotoRoom",
+      "description": "Shared Lo To game room stored in Firestore so players can discover public rooms, join by code or QR scan, and receive real-time called numbers without user accounts.",
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 10,
+          "pattern": "^[A-Z0-9]+$",
+          "description": "Unique uppercase room code used in URLs and QR codes."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "Display name of the room."
+        },
+        "hostId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Anonymous Auth UID of the room host."
+        },
+        "hostName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40,
+          "description": "Display name of the room host."
+        },
+        "isPublic": {
+          "type": "boolean",
+          "description": "Whether the room appears in the public lobby list."
+        },
+        "hasPassword": {
+          "type": "boolean",
+          "description": "Whether joining requires a room password."
+        },
+        "passwordHash": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[a-f0-9]*$",
+          "description": "SHA-256 hex hash of the optional room password; empty string if none."
+        },
+        "maxPlayers": {
+          "type": "integer",
+          "description": "Maximum allowed players in the room (2 to 200)."
+        },
+        "playerCount": {
+          "type": "integer",
+          "description": "Current number of active players in the room (0 to 200)."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["waiting", "playing", "finished"],
+          "description": "Current room lifecycle state."
+        },
+        "callSpeed": {
+          "type": "string",
+          "enum": ["slow", "medium", "fast"],
+          "description": "Number calling cadence."
+        },
+        "callMode": {
+          "type": "string",
+          "enum": ["auto", "manual"],
+          "description": "Automatic or host-driven manual number calling."
+        },
+        "kickOnFalseKinh": {
+          "type": "boolean",
+          "description": "Whether an invalid KINH claim eliminates the player for the current round."
+        },
+        "calledNumbers": {
+          "type": "array",
+          "description": "Ordered list of called integers between 1 and 90 (max 90 items)."
+        },
+        "eliminatedUserIds": {
+          "type": "array",
+          "description": "List of player UIDs eliminated in the current round (max 200 items)."
+        },
+        "matchId": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Identifier of the current match round, or empty string when waiting."
+        },
+        "startedAt": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "ISO timestamp when the match started, or empty string when waiting."
+        },
+        "roundSummary": {
+          "type": "object",
+          "description": "Completed round summary with flat ticket cells (no nested arrays), or null."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set on room creation."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp updated on room mutations."
+        }
+      },
+      "required": [
+        "code",
+        "name",
+        "hostId",
+        "hostName",
+        "isPublic",
+        "hasPassword",
+        "passwordHash",
+        "maxPlayers",
+        "playerCount",
+        "status",
+        "callSpeed",
+        "callMode",
+        "kickOnFalseKinh",
+        "calledNumbers",
+        "eliminatedUserIds",
+        "matchId",
+        "startedAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "RoomPlayer": {
+      "title": "LotoRoomPlayer",
+      "description": "Per-session participant state stored in a room subcollection with no PII.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Anonymous Auth UID or host-created bot ID."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40,
+          "description": "Session display name entered by the player."
+        },
+        "avatarId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Preset avatar identifier."
+        },
+        "isHost": {
+          "type": "boolean",
+          "description": "True if this player hosts the room."
+        },
+        "isReady": {
+          "type": "boolean",
+          "description": "Readiness indicator."
+        },
+        "isBot": {
+          "type": "boolean",
+          "description": "True only for host-added test bots when Bot Mode is enabled."
+        },
+        "isEliminated": {
+          "type": "boolean",
+          "description": "Whether the player was eliminated in the current round."
+        },
+        "ticketCount": {
+          "type": "integer",
+          "description": "0 for host, 1 for non-host players."
+        },
+        "markMode": {
+          "type": "string",
+          "enum": ["auto", "manual"],
+          "description": "Automatic or manual number marking mode."
+        },
+        "virtualCoins": {
+          "type": "integer",
+          "description": "Non-monetary virtual score display value."
+        },
+        "ticketId": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Assigned ticket ID, or empty string for host."
+        },
+        "ticketSeed": {
+          "type": "integer",
+          "description": "Deterministic generation seed for the assigned ticket."
+        },
+        "ticketCells": {
+          "type": "array",
+          "description": "Flat 81-element array representing the 9x9 Lo To grid (null for blank cells)."
+        },
+        "ticketSignature": {
+          "type": "string",
+          "maxLength": 300,
+          "description": "Canonical signature used to guarantee unique tickets inside a room."
+        },
+        "markedNumbers": {
+          "type": "array",
+          "description": "List of integers manually marked by the player (max 90 items)."
+        },
+        "joinedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the player joined the room."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the player document was last updated."
+        }
+      },
+      "required": [
+        "userId",
+        "displayName",
+        "avatarId",
+        "isHost",
+        "isReady",
+        "isBot",
+        "isEliminated",
+        "ticketCount",
+        "markMode",
+        "virtualCoins",
+        "ticketId",
+        "ticketSeed",
+        "ticketCells",
+        "ticketSignature",
+        "markedNumbers",
+        "joinedAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/rooms/{roomCode}": {
+      "schema": { "$ref": "#/entities/Room" },
+      "description": "Shared room metadata, settings, called numbers, and round outcome."
+    },
+    "/rooms/{roomCode}/players/{playerId}": {
+      "schema": { "$ref": "#/entities/RoomPlayer" },
+      "description": "Active participants inside a room, including their unique flattened ticket and manual marks."
+    }
+  }
+}

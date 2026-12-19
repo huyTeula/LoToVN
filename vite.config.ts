@@ -7,24 +7,9 @@ import tailwindcss from '@tailwindcss/vite';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 export default defineConfig({
+  base: '/LoToVN/',
   root: __dirname,
   plugins: [react(), tailwindcss()],
-  server: {
-    port: 3000,
-    host: '0.0.0.0',
-    allowedHosts: true,
-    proxy: {
-      '/api': {
-        target: 'http://localhost:5000',
-        changeOrigin: true,
-      },
-      '/hubs': {
-        target: 'http://localhost:5000',
-        ws: true,
-        changeOrigin: true,
-      },
-    },
-  },
   build: {
     outDir: 'dist',
     emptyOutDir: true,

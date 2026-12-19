@@ -6,6 +6,7 @@ import type {
   User,
 } from '../types';
 import { USE_MOCK, ServiceError, apiRequest } from './apiClient';
+import { ensureAnonymousAuth, isFirebaseConfigured } from './firebase';
 import {
   getActiveMockUser,
   getMockDb,
@@ -64,7 +65,18 @@ class RealAuthService implements IAuthService {
 class MockAuthService implements IAuthService {
   async getCurrentUser(): Promise<User | null> {
     const db = getMockDb();
-    return getActiveMockUser(db);
+    const active = getActiveMockUser(db);
+    if (!active) return null;
+    if (isFirebaseConfigured && active.isGuest) {
+      const fbUser = await ensureAnonymousAuth();
+      if (fbUser && active.id !== fbUser.uid) {
+        const synced: User = { ...active, id: fbUser.uid };
+        db.guestUser = synced;
+        saveMockDb(db);
+        return synced;
+      }
+    }
+    return active;
   }
 
   async login(req: LoginRequest): Promise<AuthResponse> {
@@ -119,8 +131,9 @@ class MockAuthService implements IAuthService {
     if (name.length < 2) {
       throw new ServiceError('Tên hiển thị cần ít nhất 2 ký tự.', 'INVALID_NAME', 400);
     }
+    const fbUser = isFirebaseConfigured ? await ensureAnonymousAuth() : null;
     const guest: User = {
-      id: `guest_${Date.now()}`,
+      id: fbUser ? fbUser.uid : `guest_${Date.now()}`,
       email: '',
       displayName: name,
       avatarId: 'hat',

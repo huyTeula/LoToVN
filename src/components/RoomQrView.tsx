@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { Check, Copy, Crown, X } from 'lucide-react';
 import QRCode from 'qrcode';
 import { useApp } from '../store/AppContext';
+import { buildRoomJoinUrl } from '../utils/roomUrl';
 
 export interface RoomQrViewProps {
   roomCode: string;
@@ -27,10 +28,7 @@ export function RoomQrView({
   const [copied, setCopied] = useState(false);
 
   const normalizedCode = roomCode.trim().toUpperCase();
-  const joinUrl =
-    typeof window !== 'undefined'
-      ? `${window.location.origin}/rooms/${encodeURIComponent(normalizedCode)}`
-      : `/rooms/${encodeURIComponent(normalizedCode)}`;
+  const joinUrl = buildRoomJoinUrl(normalizedCode);
 
   useEffect(() => {
     let active = true;

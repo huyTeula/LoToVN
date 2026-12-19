@@ -1,4 +1,5 @@
-import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
+import { HashRouter, Navigate, Route, Routes } from 'react-router-dom';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { Layout } from './components/Layout';
 import { AdminPage } from './pages/AdminPage';
 import { CreateRoomPage } from './pages/CreateRoomPage';
@@ -19,10 +20,11 @@ import { AppProvider } from './store/AppContext';
 
 export function App() {
   return (
-    <AppProvider>
-      <BrowserRouter>
-        <Routes>
-          <Route path="/rooms/:code/qr" element={<RoomQrPage />} />
+    <ErrorBoundary>
+      <AppProvider>
+        <HashRouter>
+          <Routes>
+            <Route path="/rooms/:code/qr" element={<RoomQrPage />} />
           <Route
             path="*"
             element={
@@ -46,8 +48,9 @@ export function App() {
             }
           />
         </Routes>
-      </BrowserRouter>
+      </HashRouter>
     </AppProvider>
+    </ErrorBoundary>
   );
 }
 

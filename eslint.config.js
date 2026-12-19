@@ -1,8 +1,12 @@
 // @ts-check
 import { defineConfig } from 'eslint/config';
 import tseslint from 'typescript-eslint';
+import firebaseRulesPlugin from '@firebase/eslint-plugin-security-rules';
 
 export default defineConfig([
+  {
+    ignores: ['dist/**/*'],
+  },
   {
     files: ['src/**/*.{ts,tsx}'],
     extends: [
@@ -13,4 +17,5 @@ export default defineConfig([
       '@typescript-eslint/no-unused-vars': ['error', { argsIgnorePattern: '^_' }],
     },
   },
+  firebaseRulesPlugin.configs['flat/recommended'],
 ]);

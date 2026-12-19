@@ -58,7 +58,7 @@ export function HomePage() {
     void fetchRooms(false);
     const timer = window.setInterval(() => {
       void fetchRooms(true);
-    }, 5000);
+    }, 30000);
     return () => window.clearInterval(timer);
   }, [fetchRooms, botMode]);
 
@@ -206,7 +206,7 @@ export function HomePage() {
       {/* Hero Section */}
       <section className="shrink-0">
         <div className="max-w-3xl space-y-2.5 sm:space-y-6">
-          <h1 className="font-display text-lg sm:text-4xl lg:text-5xl font-extrabold tracking-tight text-stone-900 dark:text-stone-50 leading-snug sm:leading-tight [text-wrap:balance]">
+          <h1 className="font-display text-lg sm:text-4xl lg:text-5xl font-extrabold text-stone-900 dark:text-stone-50 sm:leading-tight">
             {t.home.heroTitle}
           </h1>
 

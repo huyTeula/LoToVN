@@ -6,6 +6,13 @@ import type {
 } from '../types';
 import { getSpeedMs } from '../utils/format';
 import { USE_MOCK } from './apiClient';
+import { ensureAnonymousAuth, isFirebaseConfigured } from './firebase';
+import {
+  callNextNumberFirestore,
+  finalizeExhaustedRoundFirestore,
+  roomExistsInFirestore,
+  subscribeRoomFirestore,
+} from './firebaseRoomStore';
 import {
   buildRoomDetail,
   checkBotWinnersAfterCall,
@@ -125,18 +132,120 @@ class MockGameHub implements IGameHubClient {
   private reconnectTimer: number | null = null;
   private offlineHandler: (() => void) | null = null;
   private onlineHandler: (() => void) | null = null;
+  private firestoreUnsub: (() => void) | null = null;
+  private lastKnownCalledLen = 0;
+  private lastKnownStatus: string | null = null;
+  private isFirestoreRoom = false;
 
   async connect(roomCode: string, handlers: GameHubHandlers): Promise<void> {
     await this.disconnect();
     this.activeRoomCode = roomCode.toUpperCase();
     this.handlers = handlers;
+    this.lastKnownCalledLen = 0;
+    this.lastKnownStatus = null;
+    this.isFirestoreRoom = false;
 
     handlers.onConnectionStateChange?.('connecting');
+    this.setupNetworkListeners();
+
+    const db = getMockDb();
+    const isLocalBot = db.rooms.some(
+      (r) =>
+        r.summary.code.toUpperCase() === this.activeRoomCode &&
+        r.summary.hostId.startsWith('bot_')
+    );
+
+    if (isFirebaseConfigured && !isLocalBot && this.activeRoomCode) {
+      const existsRemote = await roomExistsInFirestore(this.activeRoomCode);
+      if (existsRemote && this.activeRoomCode) {
+        this.isFirestoreRoom = true;
+        const fbUser = await ensureAnonymousAuth();
+        const viewerId = fbUser?.uid ?? getActiveMockUser(db)?.id ?? null;
+        this.firestoreUnsub = subscribeRoomFirestore(
+          this.activeRoomCode,
+          viewerId,
+          {
+            onRoomDetail: (detail) => {
+              const prevLen = this.lastKnownCalledLen;
+              const prevStatus = this.lastKnownStatus;
+              const called = detail.gameState.calledNumbers;
+              this.lastKnownCalledLen = called.length;
+              this.lastKnownStatus = detail.room.status;
+
+              handlers.onConnectionStateChange?.('connected');
+              handlers.onRoomUpdated?.(detail);
+
+              if (called.length > prevLen && called.length > 0) {
+                const newest = called[called.length - 1]!;
+                handlers.onNumberCalled?.({
+                  roomCode: detail.room.code,
+                  number: newest,
+                  calledNumbers: [...called],
+                });
+              }
+
+              if (
+                detail.room.status === 'finished' &&
+                prevStatus !== 'finished' &&
+                detail.gameState.roundSummary
+              ) {
+                this.stopTimers();
+                handlers.onRoundEnded?.(detail.gameState.roundSummary);
+              }
+
+              if (
+                viewerId &&
+                !detail.players.some((p) => p.userId === viewerId) &&
+                prevStatus !== null &&
+                detail.room.status !== 'finished'
+              ) {
+                handlers.onKicked?.('Bạn đã bị mời khỏi phòng.');
+              }
+
+              // Chỉ Chủ phòng mới kích hoạt vòng lặp hô số tự động để không bị gọi trùng
+              if (
+                viewerId &&
+                detail.room.hostId === viewerId &&
+                detail.room.status === 'playing' &&
+                detail.room.callMode === 'auto'
+              ) {
+                this.ensureFirestoreAutoCallLoop(
+                  detail.room.code,
+                  getSpeedMs(detail.room.callSpeed)
+                );
+              } else {
+                this.stopTimers();
+              }
+            },
+            onRoomDeleted: () => {
+              this.stopTimers();
+              handlers.onRoomClosed?.('Chủ phòng đã kết thúc phòng chơi.');
+            },
+            onError: () => {
+              handlers.onConnectionStateChange?.('reconnecting');
+            },
+          }
+        );
+        handlers.onConnectionStateChange?.('connected');
+        return;
+      }
+    }
+
     await new Promise((r) => setTimeout(r, 120));
     handlers.onConnectionStateChange?.('connected');
-
-    this.setupNetworkListeners();
     this.syncLoopWithRoomState();
+  }
+
+  private ensureFirestoreAutoCallLoop(roomCode: string, intervalMs: number): void {
+    if (this.callTimer !== null || typeof window === 'undefined') return;
+    this.callTimer = window.setInterval(() => {
+      void callNextNumberFirestore(roomCode).catch((err: unknown) => {
+        if (err instanceof Error && err.message.includes('90 số')) {
+          this.stopTimers();
+          void finalizeExhaustedRoundFirestore(roomCode);
+        }
+      });
+    }, intervalMs);
   }
 
   private setupNetworkListeners(): void {
@@ -173,6 +282,7 @@ class MockGameHub implements IGameHubClient {
     }
     this.reconnectTimer = window.setTimeout(() => {
       this.handlers.onConnectionStateChange?.('connected');
+      if (this.isFirestoreRoom) return;
       const db = getMockDb();
       const user = getActiveMockUser(db);
       const room = db.rooms.find((r) => r.summary.code === this.activeRoomCode);
@@ -184,6 +294,7 @@ class MockGameHub implements IGameHubClient {
   }
 
   syncLoopWithRoomState(): void {
+    if (this.isFirestoreRoom) return;
     this.stopTimers();
     if (!this.activeRoomCode || typeof window === 'undefined') return;
 
@@ -245,11 +356,16 @@ class MockGameHub implements IGameHubClient {
 
   async disconnect(): Promise<void> {
     this.stopTimers();
+    if (this.firestoreUnsub) {
+      this.firestoreUnsub();
+      this.firestoreUnsub = null;
+    }
     this.teardownNetworkListeners();
     if (this.reconnectTimer !== null && typeof window !== 'undefined') {
       window.clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
     }
+    this.isFirestoreRoom = false;
     this.activeRoomCode = null;
     this.handlers.onConnectionStateChange?.('disconnected');
   }

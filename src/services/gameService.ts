@@ -5,6 +5,15 @@ import type {
   GameStateSnapshot,
 } from '../types';
 import { USE_MOCK, ServiceError, apiRequest } from './apiClient';
+import { ensureAnonymousAuth, isFirebaseConfigured } from './firebase';
+import {
+  callNextNumberFirestore,
+  callNumberFirestore,
+  claimKinhFirestore,
+  getRoomFirestore,
+  resetForNewRoundFirestore,
+  syncMarkedNumbersFirestore,
+} from './firebaseRoomStore';
 import {
   buildRoomDetail,
   checkBotWinnersAfterCall,
@@ -81,10 +90,21 @@ class RealGameService implements IGameService {
   }
 }
 
+function isLocalBotHostedRoom(code: string): boolean {
+  const db = getMockDb();
+  const normalized = code.trim().toUpperCase();
+  const room = db.rooms.find((r) => r.summary.code.toUpperCase() === normalized);
+  return Boolean(room && room.summary.hostId.startsWith('bot_'));
+}
+
 class MockGameService implements IGameService {
   async getGameState(code: string): Promise<GameStateSnapshot> {
     const db = getMockDb();
     const user = getActiveMockUser(db);
+    if (isFirebaseConfigured && !isLocalBotHostedRoom(code)) {
+      const remote = await getRoomFirestore(code, user?.id ?? null);
+      if (remote) return remote.gameState;
+    }
     const room = db.rooms.find(
       (r) => r.summary.code.toUpperCase() === code.trim().toUpperCase()
     );
@@ -97,7 +117,13 @@ class MockGameService implements IGameService {
   async claimKinh(code: string, req: ClaimKinhRequest): Promise<ClaimKinhResult> {
     const db = getMockDb();
     const user = getActiveMockUser(db);
-    if (!user) throw new ServiceError('Chưa đăng nhập.', 'UNAUTHORIZED', 401);
+    if (!user) throw new ServiceError('Vui lòng nhập tên hiển thị.', 'UNAUTHORIZED', 401);
+    if (isFirebaseConfigured && !isLocalBotHostedRoom(code)) {
+      const fbUser = await ensureAnonymousAuth();
+      if (fbUser) {
+        return claimKinhFirestore(code, { ...user, id: fbUser.uid }, req.ticketId);
+      }
+    }
 
     const room = db.rooms.find(
       (r) => r.summary.code.toUpperCase() === code.trim().toUpperCase()
@@ -169,9 +195,15 @@ class MockGameService implements IGameService {
   }
 
   async callNumber(code: string, number: number): Promise<number> {
+    if (isFirebaseConfigured && !isLocalBotHostedRoom(code)) {
+      const fbUser = await ensureAnonymousAuth();
+      if (fbUser) {
+        return callNumberFirestore(code, number);
+      }
+    }
     const db = getMockDb();
     const user = getActiveMockUser(db);
-    if (!user) throw new ServiceError('Chưa đăng nhập.', 'UNAUTHORIZED', 401);
+    if (!user) throw new ServiceError('Vui lòng nhập tên hiển thị.', 'UNAUTHORIZED', 401);
 
     const room = db.rooms.find(
       (r) => r.summary.code.toUpperCase() === code.trim().toUpperCase()
@@ -198,9 +230,15 @@ class MockGameService implements IGameService {
   }
 
   async callNextNumber(code: string): Promise<number> {
+    if (isFirebaseConfigured && !isLocalBotHostedRoom(code)) {
+      const fbUser = await ensureAnonymousAuth();
+      if (fbUser) {
+        return callNextNumberFirestore(code);
+      }
+    }
     const db = getMockDb();
     const user = getActiveMockUser(db);
-    if (!user) throw new ServiceError('Chưa đăng nhập.', 'UNAUTHORIZED', 401);
+    if (!user) throw new ServiceError('Vui lòng nhập tên hiển thị.', 'UNAUTHORIZED', 401);
     const room = db.rooms.find(
       (r) => r.summary.code.toUpperCase() === code.trim().toUpperCase()
     );
@@ -223,6 +261,13 @@ class MockGameService implements IGameService {
   }
 
   async resetForNewRound(code: string): Promise<void> {
+    if (isFirebaseConfigured && !isLocalBotHostedRoom(code)) {
+      const fbUser = await ensureAnonymousAuth();
+      if (fbUser) {
+        await resetForNewRoundFirestore(code);
+        return;
+      }
+    }
     const db = getMockDb();
     const room = db.rooms.find(
       (r) => r.summary.code.toUpperCase() === code.trim().toUpperCase()
@@ -260,6 +305,13 @@ class MockGameService implements IGameService {
   }
 
   async syncMarkedNumbers(code: string, markedNumbers: number[]): Promise<void> {
+    if (isFirebaseConfigured && !isLocalBotHostedRoom(code)) {
+      const fbUser = await ensureAnonymousAuth();
+      if (fbUser) {
+        await syncMarkedNumbersFirestore(code, markedNumbers);
+        return;
+      }
+    }
     const db = getMockDb();
     const user = getActiveMockUser(db);
     if (!user) return;
