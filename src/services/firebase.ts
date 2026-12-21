@@ -52,27 +52,48 @@ interface AppletFirebaseConfig {
 const isTestEnv = import.meta.env.MODE === 'test';
 const rawAppletConfig = appletConfig as AppletFirebaseConfig;
 
+function readEnvString(value: string | undefined): string | undefined {
+  const trimmed = value?.trim();
+  return trimmed ? trimmed : undefined;
+}
+
 const envOverride: AppletFirebaseConfig = {
-  apiKey: import.meta.env.VITE_FIREBASE_API_KEY || undefined,
-  authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN || undefined,
-  projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID || undefined,
-  storageBucket: import.meta.env.VITE_FIREBASE_STORAGE_BUCKET || undefined,
-  messagingSenderId: import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID || undefined,
-  appId: import.meta.env.VITE_FIREBASE_APP_ID || undefined,
-  firestoreDatabaseId: import.meta.env.VITE_FIREBASE_DATABASE_ID || undefined,
+  apiKey: readEnvString(import.meta.env.VITE_FIREBASE_API_KEY),
+  authDomain: readEnvString(import.meta.env.VITE_FIREBASE_AUTH_DOMAIN),
+  projectId: readEnvString(import.meta.env.VITE_FIREBASE_PROJECT_ID),
+  storageBucket: readEnvString(import.meta.env.VITE_FIREBASE_STORAGE_BUCKET),
+  messagingSenderId: readEnvString(import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID),
+  appId: readEnvString(import.meta.env.VITE_FIREBASE_APP_ID),
+  firestoreDatabaseId: readEnvString(import.meta.env.VITE_FIREBASE_DATABASE_ID),
 };
 
-const resolvedConfig: FirebaseOptions & { firestoreDatabaseId?: string } = {
-  apiKey: envOverride.apiKey ?? rawAppletConfig.apiKey,
-  authDomain: envOverride.authDomain ?? rawAppletConfig.authDomain,
-  projectId: envOverride.projectId ?? rawAppletConfig.projectId,
-  storageBucket: envOverride.storageBucket ?? rawAppletConfig.storageBucket,
-  messagingSenderId:
-    envOverride.messagingSenderId ?? rawAppletConfig.messagingSenderId,
-  appId: envOverride.appId ?? rawAppletConfig.appId,
-  firestoreDatabaseId:
-    envOverride.firestoreDatabaseId ?? rawAppletConfig.firestoreDatabaseId,
-};
+// Không trộn cấu hình giữa 2 project Firebase khác nhau:
+// Nếu người dùng truyền biến môi trường VITE_FIREBASE_*, chỉ dùng bộ cấu hình đó
+// (để trống VITE_FIREBASE_DATABASE_ID sẽ dùng database "(default)" của project riêng).
+const hasEnvOverride = Boolean(
+  envOverride.projectId || envOverride.apiKey || envOverride.appId
+);
+
+const resolvedConfig: FirebaseOptions & { firestoreDatabaseId?: string } =
+  hasEnvOverride
+    ? {
+        apiKey: envOverride.apiKey,
+        authDomain: envOverride.authDomain,
+        projectId: envOverride.projectId,
+        storageBucket: envOverride.storageBucket,
+        messagingSenderId: envOverride.messagingSenderId,
+        appId: envOverride.appId,
+        firestoreDatabaseId: envOverride.firestoreDatabaseId ?? '',
+      }
+    : {
+        apiKey: rawAppletConfig.apiKey,
+        authDomain: rawAppletConfig.authDomain,
+        projectId: rawAppletConfig.projectId,
+        storageBucket: rawAppletConfig.storageBucket,
+        messagingSenderId: rawAppletConfig.messagingSenderId,
+        appId: rawAppletConfig.appId,
+        firestoreDatabaseId: rawAppletConfig.firestoreDatabaseId ?? '',
+      };
 
 export const isFirebaseConfigured = Boolean(
   !isTestEnv &&
@@ -82,6 +103,12 @@ export const isFirebaseConfigured = Boolean(
     resolvedConfig.projectId !== 'remixed-project-id'
 );
 
+if (typeof window !== 'undefined' && !isTestEnv && hasEnvOverride && !isFirebaseConfigured) {
+  console.warn(
+    'Cấu hình VITE_FIREBASE_* chưa đầy đủ (cần tối thiểu API_KEY, PROJECT_ID và APP_ID).'
+  );
+}
+
 export const FIREBASE_PROJECT_ID = resolvedConfig.projectId ?? '';
 export const FIRESTORE_DATABASE_ID = resolvedConfig.firestoreDatabaseId ?? '';
 
@@ -89,7 +116,7 @@ const app = isFirebaseConfigured ? initializeApp(resolvedConfig) : null;
 
 /**
  * Luôn truyền firestoreDatabaseId rõ ràng theo cấu hình dự án AI Studio
- * (nếu dự án người dùng tự tạo chỉ có database mặc định thì để trống VITE_FIREBASE_DATABASE_ID).
+ * (nếu dự án người dùng tự tạo chỉ có database mặc định "(default)" thì để trống VITE_FIREBASE_DATABASE_ID).
  */
 export const db: Firestore | null = app
   ? FIRESTORE_DATABASE_ID

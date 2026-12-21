@@ -2,7 +2,11 @@ import React, { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { ArrowLeft, PlusCircle } from 'lucide-react';
 import { DisplayNamePrompt } from '../components/DisplayNamePrompt';
-import { roomService } from '../services';
+import {
+  getFirebaseAnonAuthStatus,
+  isFirebaseConfigured,
+  roomService,
+} from '../services';
 import { useApp } from '../store/AppContext';
 import type { CallMode, CallSpeed } from '../types';
 
@@ -62,7 +66,17 @@ export function CreateRoomPage() {
         callMode,
         kickOnFalseKinh,
       });
-      showToast(`Đã tạo phòng ${detail.room.code}!`, 'success');
+      const authStatus = getFirebaseAnonAuthStatus();
+      if (isFirebaseConfigured && authStatus !== 'ready') {
+        showToast(
+          authStatus === 'disabled'
+            ? `Đã tạo phòng ${detail.room.code} tạm trên máy — chưa bật Anonymous Auth trên Firebase nên chưa lưu lên cloud.`
+            : `Đã tạo phòng ${detail.room.code} tạm trên máy — chưa kết nối được Firebase.`,
+          'info'
+        );
+      } else {
+        showToast(`Đã tạo phòng ${detail.room.code}!`, 'success');
+      }
       navigate(`/rooms/${detail.room.code}`);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Không thể tạo phòng.');
