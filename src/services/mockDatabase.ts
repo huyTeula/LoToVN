@@ -557,14 +557,95 @@ export function createShuffledPool1To90(): number[] {
   return nums;
 }
 
+export function recordMockWinners(
+  db: MockDbState,
+  room: MockRoomRecord,
+  newWinners: RoundWinner[]
+): RoundSummary {
+  const nowIso = new Date().toISOString();
+  const existingSummary = room.roundSummary;
+  const validExisting =
+    existingSummary &&
+    (!room.matchId || !existingSummary.matchId || existingSummary.matchId === room.matchId)
+      ? existingSummary
+      : null;
+  const baseWinners = validExisting ? validExisting.winners : [];
+  const baseTickets = validExisting ? { ...validExisting.winningTicketsByUser } : {};
+  const existingIds = new Set(baseWinners.map((w) => w.userId));
+  const mergedWinners = [...baseWinners];
+  const newlyAdded: RoundWinner[] = [];
+
+  for (const w of newWinners) {
+    if (!existingIds.has(w.userId)) {
+      existingIds.add(w.userId);
+      mergedWinners.push(w);
+      newlyAdded.push(w);
+    }
+    baseTickets[w.userId] = room.ticketsByUser[w.userId] ?? [];
+  }
+
+  const summary: RoundSummary = {
+    matchId: room.matchId ?? existingSummary?.matchId ?? `match_${Date.now()}`,
+    roomCode: room.summary.code,
+    endedAt: nowIso,
+    totalCalled: room.calledNumbers.length,
+    calledNumbers: [...room.calledNumbers],
+    winners: mergedWinners,
+    winningTicketsByUser: baseTickets,
+  };
+
+  room.roundSummary = summary;
+
+  // Thưởng xu và ghi nhận chiến thắng một lần cho mỗi người chơi thật vừa báo KINH
+  for (const winner of newlyAdded) {
+    const player = room.players.find((p) => p.userId === winner.userId);
+    if (!player || player.isBot) continue;
+    const userRecord = db.users.find((u) => u.id === winner.userId);
+    if (!userRecord) continue;
+    userRecord.gamesWon += 1;
+    userRecord.dailyWins += 1;
+    userRecord.weeklyWins += 1;
+    userRecord.monthlyWins += 1;
+    userRecord.virtualCoins += winner.coinsRewarded;
+  }
+
+  const maxWinners =
+    typeof room.summary.maxWinners === 'number' && room.summary.maxWinners >= 1
+      ? room.summary.maxWinners
+      : 200;
+  if (summary.winners.length >= maxWinners && room.summary.status !== 'finished') {
+    return finalizeMockRound(db, room, []);
+  }
+
+  saveMockDb(db);
+  return summary;
+}
+
 export function finalizeMockRound(
   db: MockDbState,
   room: MockRoomRecord,
   winners: RoundWinner[]
 ): RoundSummary {
   const endedAt = new Date().toISOString();
-  const winningTicketsByUser: Record<string, LotoTicket[]> = {};
+  const existingSummary = room.roundSummary;
+  const validExisting =
+    existingSummary &&
+    (!room.matchId || !existingSummary.matchId || existingSummary.matchId === room.matchId)
+      ? existingSummary
+      : null;
+  const existingWinnerIds = new Set(
+    (validExisting ? validExisting.winners : []).map((w) => w.userId)
+  );
+  const mergedWinners = validExisting ? [...validExisting.winners] : [];
+  const winningTicketsByUser: Record<string, LotoTicket[]> = validExisting
+    ? { ...validExisting.winningTicketsByUser }
+    : {};
+
   for (const w of winners) {
+    if (!existingWinnerIds.has(w.userId)) {
+      existingWinnerIds.add(w.userId);
+      mergedWinners.push(w);
+    }
     winningTicketsByUser[w.userId] = room.ticketsByUser[w.userId] ?? [];
   }
 
@@ -574,14 +655,17 @@ export function finalizeMockRound(
     endedAt,
     totalCalled: room.calledNumbers.length,
     calledNumbers: [...room.calledNumbers],
-    winners,
+    winners: mergedWinners,
     winningTicketsByUser,
   };
 
   room.summary.status = 'finished';
   room.roundSummary = summary;
 
-  const winnerIdSet = new Set(winners.map((w) => w.userId));
+  const winnerIdSet = new Set(mergedWinners.map((w) => w.userId));
+  const alreadyRewardedIds = new Set(
+    (validExisting ? validExisting.winners : []).map((w) => w.userId)
+  );
 
   for (const player of room.players) {
     if (player.isBot) continue;
@@ -591,12 +675,14 @@ export function finalizeMockRound(
     const isWinner = winnerIdSet.has(player.userId);
     const coinsEarned = isWinner ? 120 : 20;
     userRecord.gamesPlayed += 1;
-    userRecord.virtualCoins += coinsEarned;
-    if (isWinner) {
+    if (isWinner && !alreadyRewardedIds.has(player.userId)) {
+      userRecord.virtualCoins += coinsEarned;
       userRecord.gamesWon += 1;
       userRecord.dailyWins += 1;
       userRecord.weeklyWins += 1;
       userRecord.monthlyWins += 1;
+    } else if (!isWinner) {
+      userRecord.virtualCoins += coinsEarned;
     }
 
     const historyList = db.userHistory[userRecord.id] ?? [];
@@ -623,7 +709,7 @@ export function finalizeMockRound(
     startedAt: room.startedAt ?? endedAt,
     endedAt,
     playerNames: room.players.map((p) => p.displayName),
-    winnerNames: winners.map((w) => w.displayName),
+    winnerNames: mergedWinners.map((w) => w.displayName),
     calledNumbers: [...room.calledNumbers],
   });
 
@@ -638,9 +724,23 @@ export function checkBotWinnersAfterCall(
   if (!isBotModeEnabled()) return [];
   syncBotMarkedNumbers(room);
 
+  const existingWinnerIds = new Set(
+    (room.roundSummary?.matchId === (room.matchId ?? room.roundSummary?.matchId)
+      ? room.roundSummary?.winners ?? []
+      : []
+    ).map((w) => w.userId)
+  );
+
   const foundWinners: RoundWinner[] = [];
   for (const player of room.players) {
-    if (!player.isBot || player.isHost || player.isEliminated) continue;
+    if (
+      !player.isBot ||
+      player.isHost ||
+      player.isEliminated ||
+      existingWinnerIds.has(player.userId)
+    ) {
+      continue;
+    }
     const tickets = room.ticketsByUser[player.userId] ?? [];
     for (const ticket of tickets) {
       const check = checkRowWin(ticket, room.calledNumbers);
@@ -663,7 +763,7 @@ export function checkBotWinnersAfterCall(
     }
   }
   if (foundWinners.length > 0) {
-    finalizeMockRound(db, room, foundWinners);
+    recordMockWinners(db, room, foundWinners);
   }
   return foundWinners;
 }

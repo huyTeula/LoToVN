@@ -1,5 +1,11 @@
 import { initializeApp, type FirebaseOptions } from 'firebase/app';
 import {
+  ReCaptchaEnterpriseProvider,
+  ReCaptchaV3Provider,
+  initializeAppCheck,
+  type AppCheck,
+} from 'firebase/app-check';
+import {
   getAuth,
   signInAnonymously,
   type User as FirebaseUser,
@@ -113,6 +119,35 @@ export const FIREBASE_PROJECT_ID = resolvedConfig.projectId ?? '';
 export const FIRESTORE_DATABASE_ID = resolvedConfig.firestoreDatabaseId ?? '';
 
 const app = isFirebaseConfigured ? initializeApp(resolvedConfig) : null;
+
+const appCheckSiteKey = readEnvString(import.meta.env.VITE_FIREBASE_APP_CHECK_SITE_KEY);
+const appCheckProviderType = (
+  readEnvString(import.meta.env.VITE_FIREBASE_APP_CHECK_PROVIDER) ?? 'enterprise'
+).toLowerCase();
+const appCheckDebugEnabled =
+  import.meta.env.DEV &&
+  readEnvString(import.meta.env.VITE_FIREBASE_APP_CHECK_DEBUG) === 'true';
+
+let initializedAppCheck: AppCheck | null = null;
+if (typeof window !== 'undefined' && !isTestEnv && app && appCheckSiteKey) {
+  try {
+    if (appCheckDebugEnabled) {
+      (window as unknown as { FIREBASE_APPCHECK_DEBUG_TOKEN?: boolean }).FIREBASE_APPCHECK_DEBUG_TOKEN = true;
+    }
+    initializedAppCheck = initializeAppCheck(app, {
+      provider:
+        appCheckProviderType === 'v3'
+          ? new ReCaptchaV3Provider(appCheckSiteKey)
+          : new ReCaptchaEnterpriseProvider(appCheckSiteKey),
+      isTokenAutoRefreshEnabled: true,
+    });
+  } catch (err) {
+    console.warn('Không khởi tạo được Firebase App Check:', err);
+  }
+}
+
+export const appCheck: AppCheck | null = initializedAppCheck;
+export const isAppCheckEnabled = Boolean(initializedAppCheck);
 
 /**
  * Luôn truyền firestoreDatabaseId rõ ràng theo cấu hình dự án AI Studio

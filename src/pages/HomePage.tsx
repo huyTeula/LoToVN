@@ -57,6 +57,7 @@ export function HomePage() {
   useEffect(() => {
     void fetchRooms(false);
     const timer = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       void fetchRooms(true);
     }, 30000);
     return () => window.clearInterval(timer);
@@ -77,12 +78,12 @@ export function HomePage() {
 
     let cancelled = false;
     void roomService
-      .getRoom(saved.roomCode)
-      .then((detail) => {
+      .getRoomSummary(saved.roomCode)
+      .then((meta) => {
         if (cancelled) return;
-        const isFinished = detail.room.status === 'finished';
+        const isFinished = meta.room.status === 'finished';
         const matchChangedAndFinished =
-          Boolean(saved.matchId && detail.gameState.matchId && saved.matchId !== detail.gameState.matchId) &&
+          Boolean(saved.matchId && meta.matchId && saved.matchId !== meta.matchId) &&
           isFinished;
 
         if (isFinished || matchChangedAndFinished) {
@@ -92,12 +93,12 @@ export function HomePage() {
           return;
         }
 
-        if (detail.room.status === 'playing' && !hasExplicitRoomLeave(saved.roomCode)) {
+        if (meta.room.status === 'playing' && !hasExplicitRoomLeave(saved.roomCode)) {
           navigate(`/rooms/${saved.roomCode}/play`, { replace: true });
           return;
         }
 
-        setResumableRoom(detail.room);
+        setResumableRoom(meta.room);
       })
       .catch(() => {
         if (cancelled) return;
@@ -327,7 +328,14 @@ export function HomePage() {
             <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-2.5 sm:gap-4">
               {rooms.map((room) => {
                 const isPlaying = room.status === 'playing';
+                const isFinished = room.status === 'finished';
                 const isFull = room.playerCount >= room.maxPlayers;
+                const canRejoinThisRoom = Boolean(
+                  resumableRoom &&
+                    resumableRoom.code.toUpperCase() === room.code.toUpperCase()
+                );
+                const isLockedForNew = (isPlaying || isFinished) && !canRejoinThisRoom;
+                const buttonDisabled = (isFull && !canRejoinThisRoom) || isLockedForNew;
 
                 return (
                   <article
@@ -344,12 +352,14 @@ export function HomePage() {
                             'font-semibold',
                             isPlaying
                               ? 'text-amber-700 dark:text-amber-400'
+                              : isFinished
+                              ? 'text-stone-500 dark:text-stone-400'
                               : 'text-emerald-700 dark:text-emerald-400'
                           )}
                         >
                           {isPlaying
                             ? t.home.statusPlaying
-                            : room.status === 'finished'
+                            : isFinished
                             ? t.home.statusFinished
                             : t.home.statusWaiting}
                         </span>
@@ -379,25 +389,43 @@ export function HomePage() {
                         </span>
                       </div>
 
-                      <Link
-                        to={`/rooms/${room.code}`}
-                        onClick={(e) => {
-                          if (!user && !isFull) {
-                            e.preventDefault();
-                            setPendingAction({ type: 'joinRoom', code: room.code });
-                          }
-                        }}
-                        className={cn(
-                          'min-h-[30px] sm:min-h-[40px] px-3 sm:px-4 py-1 sm:py-2 rounded-lg sm:rounded-xl text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0',
-                          isFull
-                            ? 'bg-stone-100 text-stone-400 dark:bg-stone-800 pointer-events-none'
-                            : isPlaying
-                            ? 'border border-stone-300 dark:border-stone-700 hover:bg-stone-100 dark:hover:bg-stone-800'
-                            : 'bg-red-700 hover:bg-red-800 text-white'
-                        )}
-                      >
-                        <span>{isPlaying ? t.home.spectateOrWait : t.home.joinRoom}</span>
-                      </Link>
+                      {buttonDisabled ? (
+                        <span
+                          aria-disabled="true"
+                          className="min-h-[30px] sm:min-h-[40px] px-3 sm:px-4 py-1 sm:py-2 rounded-lg sm:rounded-xl text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 bg-stone-100 text-stone-400 dark:bg-stone-800 dark:text-stone-500 cursor-not-allowed"
+                        >
+                          <Lock className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>
+                            {isPlaying
+                              ? 'Đã bắt đầu'
+                              : isFinished
+                              ? t.home.statusFinished
+                              : 'Đã đầy'}
+                          </span>
+                        </span>
+                      ) : (
+                        <Link
+                          to={canRejoinThisRoom && isPlaying ? `/rooms/${room.code}/play` : `/rooms/${room.code}`}
+                          onClick={(e) => {
+                            if (canRejoinThisRoom) {
+                              clearExplicitRoomLeave();
+                              return;
+                            }
+                            if (!user) {
+                              e.preventDefault();
+                              setPendingAction({ type: 'joinRoom', code: room.code });
+                            }
+                          }}
+                          className={cn(
+                            'min-h-[30px] sm:min-h-[40px] px-3 sm:px-4 py-1 sm:py-2 rounded-lg sm:rounded-xl text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0',
+                            canRejoinThisRoom
+                              ? 'bg-amber-500 hover:bg-amber-600 text-stone-950'
+                              : 'bg-red-700 hover:bg-red-800 text-white'
+                          )}
+                        >
+                          <span>{canRejoinThisRoom ? 'Vào lại' : t.home.joinRoom}</span>
+                        </Link>
+                      )}
                     </div>
                   </article>
                 );

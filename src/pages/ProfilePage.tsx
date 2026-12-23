@@ -10,7 +10,7 @@ import { cn } from '../utils/cn';
 import { formatDateTimeVi, formatDateVi } from '../utils/format';
 
 export function ProfilePage() {
-  const { user, refreshUser, showToast, t } = useApp();
+  const { user, refreshUser, updateDisplayName, showToast, t } = useApp();
   const [profile, setProfile] = useState<UserProfileResponse | null>(null);
   const [displayName, setDisplayName] = useState('');
   const [avatarId, setAvatarId] = useState('lantern');
@@ -75,13 +75,19 @@ export function ProfilePage() {
     }
     setSaving(true);
     try {
-      const updated = await profileService.updateProfile({
-        displayName: displayName.trim(),
-        avatarId,
-      });
-      setProfile((prev) => (prev ? { ...prev, user: updated } : prev));
-      await refreshUser();
-      showToast('Đã cập nhật hồ sơ!', 'success');
+      if (profile.user.isGuest) {
+        const updated = await updateDisplayName(displayName.trim());
+        setProfile((prev) => (prev ? { ...prev, user: updated } : prev));
+        showToast('Đã cập nhật tên hiển thị!', 'success');
+      } else {
+        const updated = await profileService.updateProfile({
+          displayName: displayName.trim(),
+          avatarId,
+        });
+        setProfile((prev) => (prev ? { ...prev, user: updated } : prev));
+        await refreshUser();
+        showToast('Đã cập nhật hồ sơ!', 'success');
+      }
     } catch (err) {
       showToast(
         err instanceof Error ? err.message : 'Không cập nhật được hồ sơ.',
@@ -192,8 +198,31 @@ export function ProfilePage() {
           </div>
 
           {profile.user.isGuest ? (
-            <div className="p-3 sm:p-4 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900 text-xs sm:text-sm text-amber-900 dark:text-amber-200">
-              Trò chơi không lưu tài khoản hay dữ liệu lâu dài — tên hiển thị của bạn chỉ dùng trong phiên chơi hiện tại.
+            <div className="space-y-3 sm:space-y-4">
+              <div className="p-3 sm:p-4 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900 text-xs sm:text-sm text-amber-900 dark:text-amber-200">
+                Bạn có thể sửa tên hiển thị khi đang không trong ván đấu. Nếu đã tạo phòng đang chờ, phòng vẫn thuộc quyền chủ phòng của bạn.
+              </div>
+              <div className="space-y-1">
+                <label htmlFor="guest-profile-name" className="block text-xs sm:text-sm font-medium">
+                  Tên hiển thị
+                </label>
+                <input
+                  id="guest-profile-name"
+                  type="text"
+                  value={displayName}
+                  onChange={(e) => setDisplayName(e.target.value)}
+                  maxLength={40}
+                  className="w-full h-9 sm:h-11 px-3 sm:px-3.5 rounded-xl border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-900 text-xs sm:text-sm"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={saving}
+                className="min-h-[38px] sm:min-h-[44px] px-4 sm:px-6 rounded-xl bg-red-700 hover:bg-red-800 text-white text-xs sm:text-sm font-semibold inline-flex items-center gap-2 disabled:opacity-50"
+              >
+                <Save className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+                <span>{saving ? 'Đang lưu...' : 'Lưu tên hiển thị'}</span>
+              </button>
             </div>
           ) : (
             <>

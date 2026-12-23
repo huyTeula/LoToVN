@@ -106,6 +106,7 @@ export interface RoomSummary {
   status: RoomStatus;
   callSpeed: CallSpeed;
   callMode: CallMode;
+  maxWinners?: number;
   createdAt: string;
 }
 
@@ -168,6 +169,7 @@ export interface CreateRoomRequest {
   isPublic: boolean;
   password?: string;
   maxPlayers: number;
+  maxWinners?: number;
   callSpeed: CallSpeed;
   callMode: CallMode;
   kickOnFalseKinh: boolean;
@@ -188,9 +190,11 @@ export interface ClaimKinhRequest {
 
 export interface ClaimKinhResult {
   valid: boolean;
+  pending?: boolean;
   reason?: string;
   eliminated: boolean;
   winners?: RoundWinner[];
+  summary?: RoundSummary;
 }
 
 export interface LeaderboardEntry {

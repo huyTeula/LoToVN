@@ -7,6 +7,7 @@ interface NumberBoardProps {
   pickingDisabled?: boolean;
   lockedHint?: string;
   size?: 'compact' | 'large';
+  fillHeight?: boolean;
   onPickNumber?: (num: number) => void;
 }
 
@@ -17,6 +18,7 @@ export function NumberBoard({
   pickingDisabled = false,
   lockedHint,
   size = 'compact',
+  fillHeight = false,
   onPickNumber,
 }: NumberBoardProps) {
   const calledSet = new Set(calledNumbers);
@@ -26,14 +28,18 @@ export function NumberBoard({
     <div
       className={cn(
         'rounded-xl sm:rounded-2xl bg-white dark:bg-[#1F1A18] border border-stone-200 dark:border-stone-800 shadow-sm',
-        isLarge ? 'p-2 sm:p-4 space-y-1.5 sm:space-y-2.5' : 'p-2 sm:p-3 space-y-1.5 sm:space-y-2'
+        fillHeight
+          ? 'h-full min-h-0 flex flex-col p-2 sm:p-2.5 gap-1.5 sm:gap-2'
+          : isLarge
+          ? 'p-2 sm:p-4 space-y-1.5 sm:space-y-2.5'
+          : 'p-2 sm:p-3 space-y-1.5 sm:space-y-2'
       )}
     >
-      <div className="flex items-center justify-between gap-2">
+      <div className="shrink-0 flex items-center justify-between gap-2 flex-wrap sm:flex-nowrap">
         <div className="min-w-0">
           <h3
             className={cn(
-              'font-bold text-stone-700 dark:text-stone-200',
+              'font-bold text-stone-700 dark:text-stone-200 leading-tight',
               isLarge ? 'text-xs sm:text-sm' : 'text-[11px] sm:text-xs'
             )}
           >
@@ -42,29 +48,57 @@ export function NumberBoard({
           {canPickNumber && (
             <p
               className={cn(
-                'leading-tight',
+                'leading-tight truncate',
                 lockedHint
                   ? 'text-amber-700 dark:text-amber-400 font-medium'
                   : 'text-stone-500 dark:text-stone-400',
-                isLarge ? 'text-[10px] sm:text-xs' : 'text-[10px]'
+                isLarge ? 'text-[10px] sm:text-[11px]' : 'text-[10px]'
               )}
             >
               {lockedHint ?? 'Nhấp số chưa gọi để hô; số đã chọn sẽ tự động khóa.'}
             </p>
           )}
         </div>
-        <span
-          className={cn(
-            'text-stone-500 dark:text-stone-400 tabular-nums shrink-0 font-semibold',
-            isLarge ? 'text-xs sm:text-sm' : 'text-[11px]'
+
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0 ml-auto">
+          {fillHeight && calledNumbers.length > 0 && (
+            <div className="hidden sm:flex items-center gap-1">
+              {calledNumbers
+                .slice(-6)
+                .reverse()
+                .map((num, idx) => (
+                  <span
+                    key={`${num}-${idx}`}
+                    className={cn(
+                      'inline-flex items-center justify-center w-6 h-6 rounded-full text-[11px] font-bold tabular-nums border',
+                      idx === 0
+                        ? 'bg-red-700 text-white border-red-800'
+                        : 'bg-stone-100 dark:bg-stone-800 text-stone-700 dark:text-stone-200 border-stone-200 dark:border-stone-700'
+                    )}
+                  >
+                    {num}
+                  </span>
+                ))}
+            </div>
           )}
-        >
-          {calledNumbers.length}/90
-        </span>
+          <span
+            className={cn(
+              'text-stone-500 dark:text-stone-400 tabular-nums shrink-0 font-semibold',
+              isLarge ? 'text-xs sm:text-sm' : 'text-[11px]'
+            )}
+          >
+            {calledNumbers.length}/90
+          </span>
+        </div>
       </div>
 
       {calledNumbers.length > 0 && (
-        <div className="flex items-center gap-1 flex-wrap pb-1 sm:pb-1.5 border-b border-stone-100 dark:border-stone-800">
+        <div
+          className={cn(
+            'shrink-0 flex items-center gap-1 flex-wrap pb-1 border-b border-stone-100 dark:border-stone-800',
+            fillHeight && 'sm:hidden'
+          )}
+        >
           {calledNumbers
             .slice(-6)
             .reverse()
@@ -87,7 +121,16 @@ export function NumberBoard({
         </div>
       )}
 
-      <div className={cn('grid grid-cols-10 min-w-0', isLarge ? 'gap-0.5 sm:gap-1.5' : 'gap-0.5')}>
+      <div
+        className={cn(
+          'grid grid-cols-10 min-w-0',
+          fillHeight
+            ? 'flex-1 min-h-0 grid-rows-9 gap-1 sm:gap-1.5'
+            : isLarge
+            ? 'gap-0.5 sm:gap-1.5'
+            : 'gap-0.5'
+        )}
+      >
         {Array.from({ length: 90 }, (_, idx) => idx + 1).map((num) => {
           const isCalled = calledSet.has(num);
           const isLatest = lastNumber === num;
@@ -101,7 +144,9 @@ export function NumberBoard({
                 onClick={() => onPickNumber?.(num)}
                 className={cn(
                   'min-w-0 flex items-center justify-center font-bold tabular-nums border transition-all',
-                  isLarge
+                  fillHeight
+                    ? 'h-full min-h-[26px] rounded sm:rounded-lg text-[11px] sm:text-sm md:text-base font-extrabold'
+                    : isLarge
                     ? 'h-7 sm:h-10 md:h-11 rounded sm:rounded-lg text-[11px] sm:text-sm font-extrabold'
                     : 'h-6 sm:h-6 rounded-[3px] text-[10px]',
                   isLatest

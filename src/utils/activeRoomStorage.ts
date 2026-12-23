@@ -122,3 +122,84 @@ export function clearExplicitRoomLeave(): void {
     // Bỏ qua
   }
 }
+
+const ROSTER_CACHE_STORAGE_KEY = 'loto_pho_hoi_roster_cache_v1';
+
+export interface CachedRoomRoster {
+  roomCode: string;
+  matchId: string;
+  playerCount: number;
+  players: import('../types').RoomPlayer[];
+  savedAt: string;
+}
+
+export function readCachedRoomRoster(
+  roomCode: string,
+  matchId: string | null | undefined
+): CachedRoomRoster | null {
+  if (!matchId || typeof window === 'undefined' || !window.localStorage) return null;
+  try {
+    const raw = window.localStorage.getItem(ROSTER_CACHE_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<CachedRoomRoster>;
+    if (
+      !parsed ||
+      parsed.roomCode !== roomCode.toUpperCase() ||
+      parsed.matchId !== matchId ||
+      !Array.isArray(parsed.players)
+    ) {
+      return null;
+    }
+    return {
+      roomCode: parsed.roomCode,
+      matchId: parsed.matchId,
+      playerCount:
+        typeof parsed.playerCount === 'number'
+          ? parsed.playerCount
+          : parsed.players.length,
+      players: parsed.players,
+      savedAt: parsed.savedAt ?? new Date().toISOString(),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function saveCachedRoomRoster(
+  roomCode: string,
+  matchId: string,
+  players: import('../types').RoomPlayer[],
+  playerCount: number
+): void {
+  if (!matchId || typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    const payload: CachedRoomRoster = {
+      roomCode: roomCode.toUpperCase(),
+      matchId,
+      playerCount,
+      players,
+      savedAt: new Date().toISOString(),
+    };
+    window.localStorage.setItem(ROSTER_CACHE_STORAGE_KEY, JSON.stringify(payload));
+  } catch {
+    // Bỏ qua lỗi quota của trình duyệt
+  }
+}
+
+export function clearCachedRoomRoster(roomCode?: string): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    if (!roomCode) {
+      window.localStorage.removeItem(ROSTER_CACHE_STORAGE_KEY);
+      return;
+    }
+    const raw = window.localStorage.getItem(ROSTER_CACHE_STORAGE_KEY);
+    if (!raw) return;
+    const parsed = JSON.parse(raw) as Partial<CachedRoomRoster>;
+    if (parsed?.roomCode === roomCode.toUpperCase()) {
+      window.localStorage.removeItem(ROSTER_CACHE_STORAGE_KEY);
+    }
+  } catch {
+    // Bỏ qua lỗi storage
+  }
+}

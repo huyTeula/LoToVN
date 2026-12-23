@@ -3,15 +3,17 @@ import type {
   HubConnectionState,
   RoomDetail,
   RoundSummary,
+  RoundWinner,
 } from '../types';
 import { getSpeedMs } from '../utils/format';
-import { USE_MOCK } from './apiClient';
+import { USE_MOCK, ServiceError } from './apiClient';
 import { ensureAnonymousAuth, isFirebaseConfigured } from './firebase';
 import {
   callNextNumberFirestore,
   finalizeExhaustedRoundFirestore,
   roomExistsInFirestore,
-  subscribeRoomFirestore,
+  subscribeRoomLiteFirestore,
+  type FirestoreRoomLiteUpdate,
 } from './firebaseRoomStore';
 import {
   buildRoomDetail,
@@ -38,8 +40,10 @@ export interface PlayerKinhFailedEvent {
 export interface GameHubHandlers {
   onConnectionStateChange?: (state: HubConnectionState) => void;
   onRoomUpdated?: (room: RoomDetail) => void;
+  onRoomLiteUpdated?: (update: FirestoreRoomLiteUpdate) => void;
   onNumberCalled?: (event: NumberCalledEvent) => void;
   onPlayerKinhFailed?: (event: PlayerKinhFailedEvent) => void;
+  onWinnersAdded?: (newWinners: RoundWinner[], summary: RoundSummary) => void;
   onRoundEnded?: (summary: RoundSummary) => void;
   onKicked?: (reason: string) => void;
   onRoomClosed?: (reason: string) => void;
@@ -135,7 +139,10 @@ class MockGameHub implements IGameHubClient {
   private firestoreUnsub: (() => void) | null = null;
   private lastKnownCalledLen = 0;
   private lastKnownStatus: string | null = null;
+  private lastKnownMatchId: string | null = null;
+  private lastKnownWinnerIds: Set<string> = new Set();
   private isFirestoreRoom = false;
+  private autoCallInFlight = false;
 
   async connect(roomCode: string, handlers: GameHubHandlers): Promise<void> {
     await this.disconnect();
@@ -143,90 +150,118 @@ class MockGameHub implements IGameHubClient {
     this.handlers = handlers;
     this.lastKnownCalledLen = 0;
     this.lastKnownStatus = null;
+    this.lastKnownMatchId = null;
+    this.lastKnownWinnerIds = new Set();
     this.isFirestoreRoom = false;
 
     handlers.onConnectionStateChange?.('connecting');
     this.setupNetworkListeners();
 
     const db = getMockDb();
-    const isLocalBot = db.rooms.some(
-      (r) =>
-        r.summary.code.toUpperCase() === this.activeRoomCode &&
-        r.summary.hostId.startsWith('bot_')
+    const localRoom = db.rooms.find(
+      (r) => r.summary.code.toUpperCase() === this.activeRoomCode
     );
+    const isLocalBot = Boolean(localRoom && localRoom.summary.hostId.startsWith('bot_'));
 
     if (isFirebaseConfigured && !isLocalBot && this.activeRoomCode) {
-      const existsRemote = await roomExistsInFirestore(this.activeRoomCode);
+      // Nếu phòng không có trong local mock DB, bỏ qua bước roomExistsInFirestore để tiết kiệm 1 read/người
+      const existsRemote = localRoom
+        ? await roomExistsInFirestore(this.activeRoomCode)
+        : true;
       if (existsRemote && this.activeRoomCode) {
         this.isFirestoreRoom = true;
         const fbUser = await ensureAnonymousAuth();
         const viewerId = fbUser?.uid ?? getActiveMockUser(db)?.id ?? null;
-        this.firestoreUnsub = subscribeRoomFirestore(
+        let hasNotifiedConnected = false;
+
+        this.firestoreUnsub = subscribeRoomLiteFirestore(
           this.activeRoomCode,
           viewerId,
           {
-            onRoomDetail: (detail) => {
+            onUpdate: (lite) => {
               const prevLen = this.lastKnownCalledLen;
               const prevStatus = this.lastKnownStatus;
-              const called = detail.gameState.calledNumbers;
+              const called = lite.calledNumbers;
+              if (
+                lite.room.status === 'waiting' ||
+                (lite.matchId && lite.matchId !== this.lastKnownMatchId) ||
+                called.length < prevLen
+              ) {
+                this.lastKnownWinnerIds = new Set();
+              }
               this.lastKnownCalledLen = called.length;
-              this.lastKnownStatus = detail.room.status;
+              this.lastKnownStatus = lite.room.status;
+              this.lastKnownMatchId = lite.matchId;
 
-              handlers.onConnectionStateChange?.('connected');
-              handlers.onRoomUpdated?.(detail);
+              const isFirstSnapshot = !hasNotifiedConnected;
+              if (!hasNotifiedConnected) {
+                hasNotifiedConnected = true;
+                handlers.onConnectionStateChange?.('connected');
+              }
 
-              if (called.length > prevLen && called.length > 0) {
+              handlers.onRoomLiteUpdated?.(lite);
+
+              if (!isFirstSnapshot && called.length > prevLen && called.length > 0) {
                 const newest = called[called.length - 1]!;
                 handlers.onNumberCalled?.({
-                  roomCode: detail.room.code,
+                  roomCode: lite.room.code,
                   number: newest,
                   calledNumbers: [...called],
                 });
               }
 
-              if (
-                detail.room.status === 'finished' &&
-                prevStatus !== 'finished' &&
-                detail.gameState.roundSummary
-              ) {
-                this.stopTimers();
-                handlers.onRoundEnded?.(detail.gameState.roundSummary);
+              if (lite.roundSummary && lite.roundSummary.winners.length > 0) {
+                const added = lite.roundSummary.winners.filter(
+                  (w) => !this.lastKnownWinnerIds.has(w.userId)
+                );
+                if (added.length > 0) {
+                  for (const w of added) {
+                    this.lastKnownWinnerIds.add(w.userId);
+                  }
+                  if (!isFirstSnapshot && lite.room.status === 'playing') {
+                    handlers.onWinnersAdded?.(added, lite.roundSummary);
+                  }
+                }
               }
 
               if (
-                viewerId &&
-                !detail.players.some((p) => p.userId === viewerId) &&
-                prevStatus !== null &&
-                detail.room.status !== 'finished'
+                lite.room.status === 'finished' &&
+                prevStatus !== 'finished' &&
+                lite.roundSummary
               ) {
-                handlers.onKicked?.('Bạn đã bị mời khỏi phòng.');
+                this.stopTimers();
+                handlers.onRoundEnded?.(lite.roundSummary);
               }
 
               // Chỉ Chủ phòng mới kích hoạt vòng lặp hô số tự động để không bị gọi trùng
               if (
                 viewerId &&
-                detail.room.hostId === viewerId &&
-                detail.room.status === 'playing' &&
-                detail.room.callMode === 'auto'
+                lite.room.hostId === viewerId &&
+                lite.room.status === 'playing' &&
+                lite.room.callMode === 'auto'
               ) {
                 this.ensureFirestoreAutoCallLoop(
-                  detail.room.code,
-                  getSpeedMs(detail.room.callSpeed)
+                  lite.room.code,
+                  getSpeedMs(lite.room.callSpeed)
                 );
               } else {
                 this.stopTimers();
               }
+            },
+            onKicked: () => {
+              this.stopTimers();
+              handlers.onKicked?.('Bạn đã bị mời khỏi phòng.');
             },
             onRoomDeleted: () => {
               this.stopTimers();
               handlers.onRoomClosed?.('Chủ phòng đã kết thúc phòng chơi.');
             },
             onError: () => {
+              hasNotifiedConnected = false;
               handlers.onConnectionStateChange?.('reconnecting');
             },
           }
         );
-        handlers.onConnectionStateChange?.('connected');
         return;
       }
     }
@@ -239,12 +274,35 @@ class MockGameHub implements IGameHubClient {
   private ensureFirestoreAutoCallLoop(roomCode: string, intervalMs: number): void {
     if (this.callTimer !== null || typeof window === 'undefined') return;
     this.callTimer = window.setInterval(() => {
-      void callNextNumberFirestore(roomCode).catch((err: unknown) => {
-        if (err instanceof Error && err.message.includes('90 số')) {
-          this.stopTimers();
-          void finalizeExhaustedRoundFirestore(roomCode);
-        }
-      });
+      if (this.lastKnownStatus !== 'playing') {
+        this.stopTimers();
+        return;
+      }
+      if (this.autoCallInFlight) return;
+      this.autoCallInFlight = true;
+      void callNextNumberFirestore(roomCode)
+        .catch((err: unknown) => {
+          const code = err instanceof ServiceError ? err.code : '';
+          if (
+            code === 'POOL_EXHAUSTED' ||
+            (err instanceof Error && err.message.includes('90 số'))
+          ) {
+            this.stopTimers();
+            void finalizeExhaustedRoundFirestore(roomCode);
+            return;
+          }
+          if (
+            code === 'INVALID_STATE' ||
+            code === 'ROOM_NOT_FOUND' ||
+            code === 'FORBIDDEN' ||
+            code === 'UNAUTHORIZED'
+          ) {
+            this.stopTimers();
+          }
+        })
+        .finally(() => {
+          this.autoCallInFlight = false;
+        });
     }, intervalMs);
   }
 
@@ -340,13 +398,23 @@ class MockGameHub implements IGameHubClient {
 
     const botWinners = checkBotWinnersAfterCall(db, room);
     if (botWinners.length > 0 && room.roundSummary) {
-      this.stopTimers();
+      for (const w of botWinners) {
+        this.lastKnownWinnerIds.add(w.userId);
+      }
       saveMockDb(db);
-      this.handlers.onRoundEnded?.(room.roundSummary);
+      this.handlers.onRoomUpdated?.(buildRoomDetail(room, user?.id ?? null));
+      const updatedStatus: string = room.summary.status;
+      if (updatedStatus === 'finished') {
+        this.stopTimers();
+        this.handlers.onRoundEnded?.(room.roundSummary);
+      } else {
+        this.handlers.onWinnersAdded?.(botWinners, room.roundSummary);
+      }
     }
   }
 
   private stopTimers(): void {
+    this.autoCallInFlight = false;
     if (typeof window === 'undefined') return;
     if (this.callTimer !== null) {
       window.clearInterval(this.callTimer);

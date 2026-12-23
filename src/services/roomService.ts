@@ -3,7 +3,9 @@ import type {
   CreateRoomRequest,
   JoinRoomRequest,
   LotoTicket,
+  MarkMode,
   RoomDetail,
+  RoomPlayer,
   RoomSummary,
   UpdatePlayerSetupRequest,
 } from '../types';
@@ -24,10 +26,12 @@ import {
   closeRoomFirestore,
   createRoomFirestore,
   getRoomFirestore,
+  getRoomSummaryFirestore,
   joinRoomFirestore,
   kickPlayerFirestore,
   leaveRoomFirestore,
   listPublicRoomsFirestore,
+  listRoomPlayersFirestore,
   startMatchFirestore,
   updatePlayerSetupFirestore,
 } from './firebaseRoomStore';
@@ -42,13 +46,21 @@ import {
   type MockRoomRecord,
 } from './mockDatabase';
 
+export interface RoomSummaryMeta {
+  room: RoomSummary;
+  matchId: string | null;
+}
+
 export interface IRoomService {
   listPublicRooms(): Promise<RoomSummary[]>;
   getRoom(code: string): Promise<RoomDetail>;
+  getRoomSummary(code: string): Promise<RoomSummaryMeta>;
+  listRoomPlayers(code: string): Promise<RoomPlayer[]>;
   createRoom(req: CreateRoomRequest): Promise<RoomDetail>;
   joinRoom(code: string, req?: JoinRoomRequest): Promise<RoomDetail>;
   leaveRoom(code: string): Promise<void>;
   updateSetup(code: string, req: UpdatePlayerSetupRequest): Promise<RoomDetail>;
+  updateMarkMode(code: string, markMode: MarkMode): Promise<void>;
   selectTicket(code: string, ticketId: string): Promise<RoomDetail>;
   refreshCandidateTickets(code: string): Promise<LotoTicket[]>;
   addBotPlayers(code: string, count?: number): Promise<RoomDetail>;
@@ -64,6 +76,16 @@ class RealRoomService implements IRoomService {
 
   getRoom(code: string): Promise<RoomDetail> {
     return apiRequest<RoomDetail>(`/api/rooms/${encodeURIComponent(code)}`);
+  }
+
+  async getRoomSummary(code: string): Promise<RoomSummaryMeta> {
+    const detail = await this.getRoom(code);
+    return { room: detail.room, matchId: detail.gameState.matchId };
+  }
+
+  async listRoomPlayers(code: string): Promise<RoomPlayer[]> {
+    const detail = await this.getRoom(code);
+    return detail.players;
   }
 
   createRoom(req: CreateRoomRequest): Promise<RoomDetail> {
@@ -91,6 +113,10 @@ class RealRoomService implements IRoomService {
       method: 'PUT',
       body: JSON.stringify(req),
     });
+  }
+
+  async updateMarkMode(code: string, markMode: MarkMode): Promise<void> {
+    await this.updateSetup(code, { ticketCount: 1, markMode });
   }
 
   selectTicket(code: string, ticketId: string): Promise<RoomDetail> {
@@ -195,6 +221,32 @@ class MockRoomService implements IRoomService {
     return buildRoomDetail(room, user?.id ?? null);
   }
 
+  async getRoomSummary(code: string): Promise<RoomSummaryMeta> {
+    if (isFirebaseConfigured && !isLocalBotHostedRoom(code)) {
+      const remote = await getRoomSummaryFirestore(code);
+      if (remote) {
+        return remote;
+      }
+    }
+    const room = findRoomOrThrow(code);
+    return {
+      room: { ...room.summary, playerCount: room.players.length },
+      matchId: room.matchId,
+    };
+  }
+
+  async listRoomPlayers(code: string): Promise<RoomPlayer[]> {
+    if (isFirebaseConfigured && !isLocalBotHostedRoom(code)) {
+      return listRoomPlayersFirestore(code);
+    }
+    const room = findRoomOrThrow(code);
+    return [...room.players].sort((a, b) => {
+      if (a.isHost && !b.isHost) return -1;
+      if (!a.isHost && b.isHost) return 1;
+      return 0;
+    });
+  }
+
   async createRoom(req: CreateRoomRequest): Promise<RoomDetail> {
     const db = getMockDb();
     const user = getActiveMockUser(db);
@@ -237,6 +289,11 @@ class MockRoomService implements IRoomService {
     const players = [hostPlayer];
 
     const clampedMaxPlayers = Math.min(200, Math.max(2, Math.round(req.maxPlayers)));
+    const maxAllowedWinners = Math.max(1, Math.min(200, clampedMaxPlayers - 1));
+    const clampedMaxWinners = Math.min(
+      maxAllowedWinners,
+      Math.max(1, Math.round(req.maxWinners ?? 1))
+    );
 
     const newRoom: MockRoomRecord = {
       summary: {
@@ -247,6 +304,7 @@ class MockRoomService implements IRoomService {
         isPublic: req.isPublic,
         hasPassword: Boolean(req.password?.trim()),
         maxPlayers: clampedMaxPlayers,
+        maxWinners: clampedMaxWinners,
         playerCount: players.length,
         status: 'waiting',
         callSpeed: req.callSpeed,
@@ -358,12 +416,46 @@ class MockRoomService implements IRoomService {
     }
 
     const isHost = room.summary.hostId === user.id;
+    const summaryMatchesCurrent =
+      room.roundSummary &&
+      (room.summary.status === 'finished' ||
+        !room.matchId ||
+        !room.roundSummary.matchId ||
+        room.roundSummary.matchId === room.matchId);
+    const existingWinnerEntry =
+      !isHost && summaryMatchesCurrent
+        ? room.roundSummary?.winners.find((w) => w.userId === user.id) ?? null
+        : null;
+    const savedWinningTickets =
+      existingWinnerEntry && room.roundSummary
+        ? room.roundSummary.winningTicketsByUser[user.id] ?? []
+        : [];
+    const winningTicketToRestore = existingWinnerEntry
+      ? savedWinningTickets.find((t) => t.id === existingWinnerEntry.ticketId) ??
+        savedWinningTickets[0] ??
+        null
+      : null;
+
     const existing = room.players.find((p) => p.userId === user.id);
     if (!existing) {
-      if (room.summary.hasPassword && room.password && room.password !== req?.password) {
+      if (room.summary.status !== 'waiting') {
+        throw new ServiceError(
+          room.summary.status === 'finished'
+            ? 'Ván đấu đã kết thúc, không thể tham gia mới.'
+            : 'Phòng đã bắt đầu ván đấu, không thể tham gia mới.',
+          'ROOM_LOCKED',
+          403
+        );
+      }
+      if (
+        room.summary.hasPassword &&
+        room.password &&
+        room.password !== req?.password &&
+        !existingWinnerEntry
+      ) {
         throw new ServiceError('Mật khẩu phòng không đúng.', 'INVALID_ROOM_PASSWORD', 403);
       }
-      if (room.players.length >= room.summary.maxPlayers) {
+      if (room.players.length >= room.summary.maxPlayers && !existingWinnerEntry) {
         throw new ServiceError('Phòng đã đầy người chơi.', 'ROOM_FULL', 409);
       }
       room.players.push({
@@ -385,6 +477,13 @@ class MockRoomService implements IRoomService {
         room.ticketsByUser[user.id] = [];
         room.candidateTicketsByUser[user.id] = [];
         room.markedByUser[user.id] = [];
+      } else if (winningTicketToRestore) {
+        room.ticketsByUser[user.id] = [winningTicketToRestore];
+        room.candidateTicketsByUser[user.id] = [];
+        const calledSet = new Set(room.calledNumbers);
+        room.markedByUser[user.id] = snapshotToRestore
+          ? snapshotToRestore.markedNumbers.filter((n) => calledSet.has(n))
+          : [];
       } else if (snapshotToRestore) {
         const validSavedTicket =
           snapshotToRestore.selectedTicket &&
@@ -399,11 +498,7 @@ class MockRoomService implements IRoomService {
         }
         room.candidateTicketsByUser[user.id] = [];
 
-        const calledSet = new Set(room.calledNumbers);
-        room.markedByUser[user.id] =
-          room.summary.status === 'playing'
-            ? snapshotToRestore.markedNumbers.filter((n) => calledSet.has(n))
-            : [];
+        room.markedByUser[user.id] = [];
       } else {
         const used = collectRoomTicketSignatures(room, user.id, user.id);
         room.ticketsByUser[user.id] = generateUniqueTickets(1, used);
@@ -437,7 +532,14 @@ class MockRoomService implements IRoomService {
           room.candidateTicketsByUser[user.id] = [];
           dirty = true;
         }
-        if ((room.ticketsByUser[user.id] ?? []).length === 0) {
+        if (
+          winningTicketToRestore &&
+          (room.ticketsByUser[user.id]?.[0]?.id !== winningTicketToRestore.id)
+        ) {
+          room.ticketsByUser[user.id] = [winningTicketToRestore];
+          existing.ticketCount = 1;
+          dirty = true;
+        } else if ((room.ticketsByUser[user.id] ?? []).length === 0) {
           if (
             snapshotToRestore?.selectedTicket &&
             !usedByOthers.has(getTicketSignature(snapshotToRestore.selectedTicket))
@@ -473,17 +575,25 @@ class MockRoomService implements IRoomService {
   }
 
   async leaveRoom(code: string): Promise<void> {
+    const normalized = code.trim().toUpperCase();
     if (isFirebaseConfigured && !isLocalBotHostedRoom(code)) {
       const fbUser = await ensureAnonymousAuth();
       if (fbUser) {
         await leaveRoomFirestore(code);
+        const saved = readActiveRoomSessionForUser(fbUser.uid);
+        if (saved && saved.roomCode === normalized) {
+          clearActiveRoomSession();
+        }
         return;
       }
     }
     const db = getMockDb();
     const user = getActiveMockUser(db);
     if (!user) return;
-    const normalized = code.trim().toUpperCase();
+    const saved = readActiveRoomSessionForUser(user.id);
+    if (saved && saved.roomCode === normalized) {
+      clearActiveRoomSession();
+    }
     const room = db.rooms.find((r) => r.summary.code.toUpperCase() === normalized);
     if (!room) return;
 
@@ -492,6 +602,12 @@ class MockRoomService implements IRoomService {
 
     // Lưu lại trạng thái mới nhất vào cụm phòng của Host trước khi người chơi tạm rời phòng
     syncRoomPlayerSnapshot(room, user.id);
+
+    // Khi ván đã bắt đầu hoặc đã kết thúc, giữ nguyên tài liệu player để người chơi bị thoát có thể vào lại đúng vé & kết quả
+    if (room.summary.status !== 'waiting') {
+      saveMockDb(db);
+      return;
+    }
 
     room.players = room.players.filter((p) => p.userId !== user.id);
     delete room.ticketsByUser[user.id];
@@ -521,8 +637,9 @@ class MockRoomService implements IRoomService {
     if (isFirebaseConfigured && !isLocalBotHostedRoom(code)) {
       const fbUser = await ensureAnonymousAuth();
       if (fbUser) {
-        const remote = await updatePlayerSetupFirestore(code, req.markMode);
-        if (remote) return remote;
+        await updatePlayerSetupFirestore(code, req.markMode);
+        const refreshed = await getRoomFirestore(code, fbUser.uid);
+        if (refreshed) return refreshed;
       }
     }
     const db = getMockDb();
@@ -537,6 +654,25 @@ class MockRoomService implements IRoomService {
     syncRoomPlayerSnapshot(room, user.id);
     saveMockDb(db);
     return buildRoomDetail(room, user.id);
+  }
+
+  async updateMarkMode(code: string, markMode: MarkMode): Promise<void> {
+    if (isFirebaseConfigured && !isLocalBotHostedRoom(code)) {
+      const fbUser = await ensureAnonymousAuth();
+      if (fbUser) {
+        await updatePlayerSetupFirestore(code, markMode);
+        return;
+      }
+    }
+    const db = getMockDb();
+    const user = getActiveMockUser(db);
+    if (!user) throw new ServiceError('Vui lòng nhập tên hiển thị.', 'UNAUTHORIZED', 401);
+    const room = findRoomOrThrow(code);
+    const player = room.players.find((p) => p.userId === user.id);
+    if (!player) throw new ServiceError('Bạn chưa ở trong phòng này.', 'NOT_IN_ROOM', 403);
+    player.markMode = markMode;
+    syncRoomPlayerSnapshot(room, user.id);
+    saveMockDb(db);
   }
 
   async selectTicket(code: string, _ticketId: string): Promise<RoomDetail> {

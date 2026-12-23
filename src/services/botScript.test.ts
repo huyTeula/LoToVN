@@ -85,6 +85,7 @@ describe('Chế độ Bot script & bot gameplay', () => {
       name: 'Phòng Host Test 4 Bot',
       isPublic: true,
       maxPlayers: 10,
+      maxWinners: 2,
       callSpeed: 'medium',
       callMode: 'manual',
       kickOnFalseKinh: true,
@@ -122,12 +123,12 @@ describe('Chế độ Bot script & bot gameplay', () => {
     );
     expect(roomRecord.summary.status).toBe('playing');
 
-    // Gọi số thứ 5 -> Bot đủ hàng ngang và tự Kinh, ván đấu dừng lại ngay
+    // Gọi số thứ 5 -> Bot đủ hàng ngang và tự Kinh, phòng vẫn tiếp tục chơi
     await gameService.callNumber(code, winningRow[4]!);
-    const finished = await roomService.getRoom(code);
-    expect(finished.room.status).toBe('finished');
+    const activeAfterBotWin = await roomService.getRoom(code);
+    expect(activeAfterBotWin.room.status).toBe('playing');
     expect(
-      finished.gameState.roundSummary?.winners.some((w) => w.userId === firstBot.userId)
+      activeAfterBotWin.gameState.roundSummary?.winners.some((w) => w.userId === firstBot.userId)
     ).toBe(true);
 
     // Tắt Chế độ Bot -> toàn bộ phòng Bot và Bot trong phòng tự tạo bị dọn sạch

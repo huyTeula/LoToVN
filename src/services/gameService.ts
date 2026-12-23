@@ -18,9 +18,9 @@ import {
   buildRoomDetail,
   checkBotWinnersAfterCall,
   collectRoomTicketSignatures,
-  finalizeMockRound,
   getActiveMockUser,
   getMockDb,
+  recordMockWinners,
   saveMockDb,
   syncRoomPlayerSnapshot,
 } from './mockDatabase';
@@ -136,6 +136,14 @@ class MockGameService implements IGameService {
         403
       );
     }
+    if (room.summary.status === 'finished') {
+      return {
+        valid: false,
+        reason: 'Ván đấu đã kết thúc.',
+        eliminated: false,
+        summary: room.roundSummary ?? undefined,
+      };
+    }
     if (room.summary.status !== 'playing') {
       throw new ServiceError('Ván đấu chưa bắt đầu hoặc đã kết thúc.', 'INVALID_STATE', 400);
     }
@@ -169,6 +177,22 @@ class MockGameService implements IGameService {
       };
     }
 
+    const existingSummary = room.roundSummary;
+    const alreadyWon =
+      existingSummary &&
+      (!room.matchId ||
+        !existingSummary.matchId ||
+        existingSummary.matchId === room.matchId) &&
+      existingSummary.winners.some((w) => w.userId === user.id);
+    if (alreadyWon && existingSummary) {
+      return {
+        valid: true,
+        eliminated: false,
+        winners: existingSummary.winners,
+        summary: existingSummary,
+      };
+    }
+
     const firstRowIdx = check.winningRows[0] ?? 0;
     const winningNumbers = (targetTicket.grid[firstRowIdx] ?? [])
       .filter((n): n is number => n !== null)
@@ -184,13 +208,14 @@ class MockGameService implements IGameService {
       coinsRewarded: 120,
     };
 
-    const summary = finalizeMockRound(db, room, [winner]);
+    const summary = recordMockWinners(db, room, [winner]);
     saveMockDb(db);
 
     return {
       valid: true,
       eliminated: false,
       winners: summary.winners,
+      summary,
     };
   }
 

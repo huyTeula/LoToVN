@@ -21,6 +21,9 @@ export function CreateRoomPage() {
   const [isPublic, setIsPublic] = useState(true);
   const [password, setPassword] = useState('');
   const [maxPlayers, setMaxPlayers] = useState(10);
+  const [maxPlayersInput, setMaxPlayersInput] = useState('10');
+  const [maxWinners, setMaxWinners] = useState(1);
+  const [maxWinnersInput, setMaxWinnersInput] = useState('1');
   const [callSpeed, setCallSpeed] = useState<CallSpeed>('medium');
   const [callMode, setCallMode] = useState<CallMode>('manual');
   const [kickOnFalseKinh, setKickOnFalseKinh] = useState(true);
@@ -50,8 +53,21 @@ export function CreateRoomPage() {
       setError('Tên phòng cần ít nhất 3 ký tự.');
       return;
     }
-    if (maxPlayers < 2 || maxPlayers > 200) {
+    const parsedMax = Number.parseInt(maxPlayersInput.trim(), 10);
+    if (Number.isNaN(parsedMax) || parsedMax < 2 || parsedMax > 200) {
       setError('Số người tối đa phải từ 2 đến 200.');
+      return;
+    }
+    const maxAllowedWinners = Math.max(1, Math.min(200, parsedMax - 1));
+    const parsedMaxWinners = Number.parseInt(maxWinnersInput.trim(), 10);
+    if (
+      Number.isNaN(parsedMaxWinners) ||
+      parsedMaxWinners < 1 ||
+      parsedMaxWinners > maxAllowedWinners
+    ) {
+      setError(
+        `Giới hạn người KINH phải từ 1 đến ${maxAllowedWinners} (tối đa bằng số người chơi không tính chủ phòng).`
+      );
       return;
     }
 
@@ -61,7 +77,8 @@ export function CreateRoomPage() {
         name: name.trim(),
         isPublic,
         password: password.trim() || undefined,
-        maxPlayers,
+        maxPlayers: parsedMax,
+        maxWinners: parsedMaxWinners,
         callSpeed,
         callMode,
         kickOnFalseKinh,
@@ -178,25 +195,51 @@ export function CreateRoomPage() {
           </div>
         </div>
 
-        <div className="grid grid-cols-2 gap-2 sm:gap-4 items-end">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 sm:gap-4 items-end">
           <div className="space-y-1">
             <div className="flex items-center justify-between gap-1">
               <label htmlFor="max-players" className="block text-[11px] sm:text-sm font-medium truncate">
                 {t.room.maxPlayers}
               </label>
               <input
-                type="number"
-                min={2}
-                max={200}
-                value={maxPlayers}
+                type="text"
+                inputMode="numeric"
+                pattern="[0-9]*"
+                maxLength={3}
+                value={maxPlayersInput}
+                onFocus={(e) => e.currentTarget.select()}
                 onChange={(e) => {
-                  const val = Number(e.target.value);
-                  if (!Number.isNaN(val)) {
-                    setMaxPlayers(Math.max(2, Math.min(200, Math.round(val))));
+                  const digits = e.target.value.replace(/\D/g, '').slice(0, 3);
+                  setMaxPlayersInput(digits);
+                  if (digits !== '') {
+                    const parsed = Number.parseInt(digits, 10);
+                    if (!Number.isNaN(parsed)) {
+                      const clamped = Math.max(2, Math.min(200, parsed));
+                      setMaxPlayers(clamped);
+                      const nextMaxAllowed = Math.max(1, Math.min(200, clamped - 1));
+                      if (maxWinners > nextMaxAllowed) {
+                        setMaxWinners(nextMaxAllowed);
+                        setMaxWinnersInput(String(nextMaxAllowed));
+                      }
+                    }
                   }
                 }}
+                onBlur={() => {
+                  const parsed = Number.parseInt(maxPlayersInput, 10);
+                  const clamped = Number.isNaN(parsed)
+                    ? 10
+                    : Math.max(2, Math.min(200, parsed));
+                  setMaxPlayers(clamped);
+                  setMaxPlayersInput(String(clamped));
+                  const nextMaxAllowed = Math.max(1, Math.min(200, clamped - 1));
+                  if (maxWinners > nextMaxAllowed) {
+                    setMaxWinners(nextMaxAllowed);
+                    setMaxWinnersInput(String(nextMaxAllowed));
+                  }
+                }}
+                placeholder="2-200"
                 aria-label="Nhập số người tối đa"
-                className="w-13 sm:w-16 h-6 sm:h-7 px-1 sm:px-2 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-900 text-[11px] sm:text-xs font-bold text-center tabular-nums"
+                className="w-16 sm:w-20 h-8 sm:h-9 px-2 rounded-lg border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-900 text-xs sm:text-sm font-bold text-center tabular-nums focus:outline-none focus:ring-2 focus:ring-red-600"
               />
             </div>
             <input
@@ -205,25 +248,74 @@ export function CreateRoomPage() {
               min={2}
               max={200}
               value={maxPlayers}
-              onChange={(e) => setMaxPlayers(Number(e.target.value))}
+              onChange={(e) => {
+                const next = Number(e.target.value);
+                setMaxPlayers(next);
+                setMaxPlayersInput(String(next));
+                const nextMaxAllowed = Math.max(1, Math.min(200, next - 1));
+                if (maxWinners > nextMaxAllowed) {
+                  setMaxWinners(nextMaxAllowed);
+                  setMaxWinnersInput(String(nextMaxAllowed));
+                }
+              }}
               className="w-full accent-red-700 h-7 sm:h-9"
             />
           </div>
 
-          <div className="space-y-1">
-            <label htmlFor="call-speed" className="block text-[11px] sm:text-sm font-medium">
-              {t.room.callSpeed}
-            </label>
-            <select
-              id="call-speed"
-              value={callSpeed}
-              onChange={(e) => setCallSpeed(e.target.value as CallSpeed)}
-              className="w-full h-9 sm:h-11 px-2.5 sm:px-3 rounded-xl border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-900 text-xs sm:text-sm"
-            >
-              <option value="slow">{t.room.speedSlow}</option>
-              <option value="medium">{t.room.speedMedium}</option>
-              <option value="fast">{t.room.speedFast}</option>
-            </select>
+          <div className="grid grid-cols-2 gap-2">
+            <div className="space-y-1">
+              <label htmlFor="max-winners" className="block text-[11px] sm:text-sm font-medium truncate">
+                Giới hạn KINH
+              </label>
+              <input
+                id="max-winners"
+                type="text"
+                inputMode="numeric"
+                pattern="[0-9]*"
+                maxLength={3}
+                value={maxWinnersInput}
+                onFocus={(e) => e.currentTarget.select()}
+                onChange={(e) => {
+                  const digits = e.target.value.replace(/\D/g, '').slice(0, 3);
+                  setMaxWinnersInput(digits);
+                  if (digits !== '') {
+                    const parsed = Number.parseInt(digits, 10);
+                    if (!Number.isNaN(parsed)) {
+                      const maxAllowed = Math.max(1, Math.min(200, maxPlayers - 1));
+                      setMaxWinners(Math.max(1, Math.min(maxAllowed, parsed)));
+                    }
+                  }
+                }}
+                onBlur={() => {
+                  const maxAllowed = Math.max(1, Math.min(200, maxPlayers - 1));
+                  const parsed = Number.parseInt(maxWinnersInput, 10);
+                  const clamped = Number.isNaN(parsed)
+                    ? 1
+                    : Math.max(1, Math.min(maxAllowed, parsed));
+                  setMaxWinners(clamped);
+                  setMaxWinnersInput(String(clamped));
+                }}
+                placeholder={`1-${Math.max(1, Math.min(200, maxPlayers - 1))}`}
+                aria-label="Nhập số lượng người tối đa được KINH"
+                className="w-full h-9 sm:h-11 px-2.5 sm:px-3 rounded-xl border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-900 text-xs sm:text-sm font-bold text-center tabular-nums focus:outline-none focus:ring-2 focus:ring-red-600"
+              />
+            </div>
+
+            <div className="space-y-1">
+              <label htmlFor="call-speed" className="block text-[11px] sm:text-sm font-medium truncate">
+                {t.room.callSpeed}
+              </label>
+              <select
+                id="call-speed"
+                value={callSpeed}
+                onChange={(e) => setCallSpeed(e.target.value as CallSpeed)}
+                className="w-full h-9 sm:h-11 px-2 sm:px-3 rounded-xl border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-900 text-xs sm:text-sm"
+              >
+                <option value="slow">{t.room.speedSlow}</option>
+                <option value="medium">{t.room.speedMedium}</option>
+                <option value="fast">{t.room.speedFast}</option>
+              </select>
+            </div>
           </div>
         </div>
 

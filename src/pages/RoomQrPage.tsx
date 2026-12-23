@@ -19,13 +19,14 @@ export function RoomQrPage() {
 
   useEffect(() => {
     if (!normalizedCode) return;
+    if (searchParams.get('name') && searchParams.get('host')) return;
     let active = true;
     roomService
-      .getRoom(normalizedCode)
-      .then((detail) => {
+      .getRoomSummary(normalizedCode)
+      .then((meta) => {
         if (!active) return;
-        setRoomName(detail.room.name);
-        setHostName(detail.room.hostName);
+        setRoomName(meta.room.name);
+        setHostName(meta.room.hostName);
       })
       .catch(() => {
         if (!active) return;
@@ -34,7 +35,7 @@ export function RoomQrPage() {
     return () => {
       active = false;
     };
-  }, [normalizedCode]);
+  }, [normalizedCode, searchParams]);
 
   const handleClose = () => {
     if (window.history.length > 1) {

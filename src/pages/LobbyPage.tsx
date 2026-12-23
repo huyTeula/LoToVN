@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { Bot, Crown, Play, Plus, Power } from 'lucide-react';
 import { DisplayNamePrompt } from '../components/DisplayNamePrompt';
@@ -7,16 +7,19 @@ import { LotoTicket } from '../components/LotoTicket';
 import { ConfirmModal, ConnectionBanner, ReportModal } from '../components/Modals';
 import { NumberBoard } from '../components/NumberBoard';
 import { RoomPlayersPanel } from '../components/RoomPlayersPanel';
-import { ServiceError, gameHub, roomService } from '../services';
+import { ServiceError, gameHub, isFirebaseConfigured, roomService } from '../services';
 import {
   BOT_MODE_CHANGED_EVENT,
   MAX_PLAYER_BOTS_PER_ROOM,
 } from '../services/botScript';
+import {
+  subscribeRoomPlayersHostFirestore,
+  updateRoomPlayerCountFirestore,
+} from '../services/firebaseRoomStore';
 import { useApp } from '../store/AppContext';
 import { getCallModeLabel, getSpeedLabel } from '../utils/format';
 import type {
   HubConnectionState,
-  MarkMode,
   RoomDetail,
 } from '../types';
 import {
@@ -27,6 +30,7 @@ import {
   saveActiveRoomSession,
 } from '../utils/activeRoomStorage';
 import { cn } from '../utils/cn';
+import { mergeRoomLiteUpdate } from '../utils/roomDetailMerge';
 
 export function LobbyPage() {
   const { code = '' } = useParams();
@@ -39,6 +43,7 @@ export function LobbyPage() {
   const [needsPassword, setNeedsPassword] = useState(false);
   const [passwordInput, setPasswordInput] = useState('');
   const [addingBot, setAddingBot] = useState(false);
+  const [refreshingPlayers, setRefreshingPlayers] = useState(false);
   const [closeConfirmOpen, setCloseConfirmOpen] = useState(false);
   const [connState, setConnState] = useState<HubConnectionState>('connected');
   const [mobileTab, setMobileTab] = useState<'main' | 'players'>('main');
@@ -46,35 +51,21 @@ export function LobbyPage() {
     id: string;
     name: string;
   } | null>(null);
+  const detailRef = useRef<RoomDetail | null>(null);
+  const hostLatestCountRef = useRef<number>(1);
+  const lastWrittenCountRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    detailRef.current = detail;
+  }, [detail]);
+
+  const userId = user?.id ?? null;
 
   const restoreSavedLobbyStateIfNeeded = useCallback(
     async (joined: RoomDetail): Promise<RoomDetail> => {
-      if (!user) return joined;
-      const saved = readActiveRoomSessionForUser(user.id);
-      if (!saved || saved.roomCode !== joined.room.code || joined.room.status !== 'waiting') {
-        return joined;
-      }
-
-      let current = joined;
-      const meInRoom = current.players.find((p) => p.userId === user.id);
-      if (meInRoom?.isHost) {
-        return current;
-      }
-
-      if (meInRoom && saved.markMode !== meInRoom.markMode) {
-        try {
-          current = await roomService.updateSetup(current.room.code, {
-            ticketCount: 1,
-            markMode: saved.markMode,
-          });
-        } catch {
-          // Bỏ qua nếu server không cho cập nhật
-        }
-      }
-
-      return current;
+      return joined;
     },
-    [user]
+    []
   );
 
   const loadRoom = useCallback(async () => {
@@ -107,9 +98,30 @@ export function LobbyPage() {
   }, [code, navigate, restoreSavedLobbyStateIfNeeded]);
 
   useEffect(() => {
-    if (!user) return;
+    if (!userId) return;
     void loadRoom();
-  }, [user, loadRoom]);
+  }, [userId, loadRoom]);
+
+  useEffect(() => {
+    if (!user?.id || !user.displayName) return;
+    setDetail((prev) => {
+      if (!prev || prev.room.status !== 'waiting') return prev;
+      const isHost = prev.room.hostId === user.id;
+      const me = prev.players.find((p) => p.userId === user.id);
+      const hostNameChanged = isHost && prev.room.hostName !== user.displayName;
+      const playerNameChanged = Boolean(me && me.displayName !== user.displayName);
+      if (!hostNameChanged && !playerNameChanged) return prev;
+      return {
+        ...prev,
+        room: hostNameChanged ? { ...prev.room, hostName: user.displayName } : prev.room,
+        players: playerNameChanged
+          ? prev.players.map((p) =>
+              p.userId === user.id ? { ...p, displayName: user.displayName } : p
+            )
+          : prev.players,
+      };
+    });
+  }, [user?.id, user?.displayName]);
 
   useEffect(() => {
     if (!detail || !user) return;
@@ -139,7 +151,7 @@ export function LobbyPage() {
         ? null
         : detail.gameState.myTickets[0] ?? null,
       candidateTickets: [],
-      markMode: mePlayer.markMode ?? 'auto',
+      markMode: 'auto',
       markedNumbers: mePlayer.isHost ? [] : preservedMarked,
     });
   }, [detail, user]);
@@ -162,7 +174,27 @@ export function LobbyPage() {
         if (updated.room.status === 'finished') {
           clearActiveRoomSession();
         } else if (updated.room.status === 'playing') {
-          navigate(`/rooms/${updated.room.code}/play`);
+          navigate(`/rooms/${updated.room.code}/play`, {
+            state: { prefetchedRoom: updated },
+          });
+        }
+      },
+      onRoomLiteUpdated: (lite) => {
+        if (!active || hasExplicitRoomLeave(lite.room.code)) return;
+        const current = detailRef.current;
+        const merged = current ? mergeRoomLiteUpdate(current, lite) : null;
+        if (merged) {
+          detailRef.current = merged;
+          setDetail(merged);
+        } else {
+          setDetail((prev) => (prev ? mergeRoomLiteUpdate(prev, lite) : prev));
+        }
+        if (lite.room.status === 'finished') {
+          clearActiveRoomSession();
+        } else if (lite.room.status === 'playing') {
+          navigate(`/rooms/${lite.room.code}/play`, {
+            state: merged ? { prefetchedRoom: merged } : undefined,
+          });
         }
       },
       onKicked: (reason) => {
@@ -185,10 +217,60 @@ export function LobbyPage() {
     };
   }, [detail?.room.code, user?.id, navigate, showToast]);
 
+  const syncedRoomCode = detail?.room.code ?? null;
+  const syncedRoomStatus = detail?.room.status ?? null;
+  const syncedHostId = detail?.room.hostId ?? null;
+  const isCurrentUserHostWaiting = Boolean(
+    syncedRoomCode &&
+      user &&
+      syncedHostId &&
+      syncedHostId === user.id &&
+      syncedRoomStatus === 'waiting' &&
+      isFirebaseConfigured &&
+      !syncedHostId.startsWith('bot_')
+  );
+
+  // Chỉ Chủ phòng mới theo dõi danh sách người chơi trong phòng chờ và ghi playerCount mỗi 15 giây khi có thay đổi
+  useEffect(() => {
+    if (!isCurrentUserHostWaiting || !syncedRoomCode) return;
+    hostLatestCountRef.current = detailRef.current?.players.length || 1;
+    lastWrittenCountRef.current = detailRef.current?.room.playerCount ?? null;
+
+    const unsubscribe = subscribeRoomPlayersHostFirestore(syncedRoomCode, {
+      onPlayers: (players, count) => {
+        hostLatestCountRef.current = count;
+        setDetail((prev) =>
+          prev && prev.room.code === syncedRoomCode
+            ? {
+                ...prev,
+                players,
+                room: { ...prev.room, playerCount: count },
+              }
+            : prev
+        );
+      },
+    });
+
+    const flushTimer = window.setInterval(() => {
+      const latest = hostLatestCountRef.current;
+      if (latest > 0 && lastWrittenCountRef.current !== latest) {
+        lastWrittenCountRef.current = latest;
+        void updateRoomPlayerCountFirestore(syncedRoomCode, latest);
+      }
+    }, 15_000);
+
+    return () => {
+      unsubscribe();
+      window.clearInterval(flushTimer);
+    };
+  }, [isCurrentUserHostWaiting, syncedRoomCode]);
+
   useEffect(() => {
     if (!detail?.room.code || typeof window === 'undefined') return;
     const roomCode = detail.room.code;
+    const isLocalBotHosted = detail.room.hostId.startsWith('bot_');
     const onBotModeChanged = () => {
+      if (!isLocalBotHosted) return;
       void roomService
         .getRoom(roomCode)
         .then((refreshed) => {
@@ -203,7 +285,7 @@ export function LobbyPage() {
     return () => {
       window.removeEventListener(BOT_MODE_CHANGED_EVENT, onBotModeChanged);
     };
-  }, [detail?.room.code, navigate]);
+  }, [detail?.room.code, detail?.room.hostId, navigate]);
 
   if (!user) {
     return (
@@ -292,32 +374,58 @@ export function LobbyPage() {
   const canStart = isHost || detail.room.hostId.startsWith('bot_');
   const assignedTicket = isHost ? null : detail.gameState.myTickets[0] ?? null;
   const nonHostPlayers = detail.players.filter((p) => !p.isHost);
-  const readyTicketCount = nonHostPlayers.filter((p) => p.ticketCount > 0).length;
+  const totalPlayerCount = isHost
+    ? Math.max(detail.room.playerCount, detail.players.length)
+    : detail.room.playerCount || detail.players.length;
+  const totalNonHostCount = Math.max(0, totalPlayerCount - 1);
+  const readyTicketCount = totalNonHostCount;
   const botPlayerCount = nonHostPlayers.filter((p) => p.isBot).length;
   const canAddMoreBots =
     isHost &&
     botMode &&
     detail.room.status === 'waiting' &&
     botPlayerCount < MAX_PLAYER_BOTS_PER_ROOM &&
-    detail.players.length < detail.room.maxPlayers;
+    totalPlayerCount < detail.room.maxPlayers;
 
-  const handleMarkModeChange = async (markMode: MarkMode) => {
+  const handleRefreshPlayers = async () => {
+    if (refreshingPlayers || (!isHost && detail.room.status === 'waiting')) return;
+    setRefreshingPlayers(true);
     try {
-      const updated = await roomService.updateSetup(detail.room.code, {
-        ticketCount: 1,
-        markMode,
-      });
-      setDetail(updated);
+      const players = await roomService.listRoomPlayers(detail.room.code);
+      setDetail((prev) =>
+        prev
+          ? {
+              ...prev,
+              players,
+              room: { ...prev.room, playerCount: Math.max(prev.room.playerCount, players.length) },
+            }
+          : prev
+      );
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Lỗi cập nhật.', 'error');
+      showToast(
+        err instanceof Error ? err.message : 'Không làm mới được danh sách.',
+        'error'
+      );
+    } finally {
+      setRefreshingPlayers(false);
     }
   };
 
   const handleKick = async (targetUserId: string) => {
     try {
       await roomService.kickPlayer(detail.room.code, targetUserId);
-      const refreshed = await roomService.getRoom(detail.room.code);
-      setDetail(refreshed);
+      setDetail((prev) => {
+        if (!prev) return prev;
+        const nextPlayers = prev.players.filter((p) => p.userId !== targetUserId);
+        return {
+          ...prev,
+          players: nextPlayers,
+          room: {
+            ...prev.room,
+            playerCount: Math.max(1, prev.room.playerCount - 1),
+          },
+        };
+      });
       showToast('Đã mời người chơi rời phòng.', 'info');
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Không thể mời ra.', 'error');
@@ -327,7 +435,21 @@ export function LobbyPage() {
   const handleStart = async () => {
     try {
       await roomService.startMatch(detail.room.code);
-      navigate(`/rooms/${detail.room.code}/play`);
+      const startedDetail: RoomDetail = {
+        ...detail,
+        room: { ...detail.room, status: 'playing' },
+        gameState: {
+          ...detail.gameState,
+          status: 'playing',
+          calledNumbers: [],
+          lastCalledNumber: null,
+          eliminatedUserIds: [],
+          roundSummary: null,
+        },
+      };
+      navigate(`/rooms/${detail.room.code}/play`, {
+        state: { prefetchedRoom: startedDetail },
+      });
     } catch (err) {
       showToast(
         err instanceof Error ? err.message : 'Không thể bắt đầu ván.',
@@ -403,7 +525,7 @@ export function LobbyPage() {
                 : 'text-stone-600 dark:text-stone-300'
             )}
           >
-            Phòng ({detail.players.length})
+            Phòng ({totalPlayerCount})
           </button>
         </div>
 
@@ -430,13 +552,22 @@ export function LobbyPage() {
                 </div>
               </div>
 
-              <div className="grid grid-cols-3 gap-1.5 sm:gap-3">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 sm:gap-3">
                 <div className="rounded-xl bg-stone-50 dark:bg-stone-900/70 border border-stone-200/80 dark:border-stone-800 p-2 sm:p-3">
                   <div className="text-[10px] sm:text-[11px] text-stone-500 dark:text-stone-400 truncate">
                     Đã nhận tờ
                   </div>
                   <div className="text-sm sm:text-lg font-bold tabular-nums mt-0.5 text-stone-900 dark:text-stone-100">
-                    {readyTicketCount} / {nonHostPlayers.length}
+                    {readyTicketCount} / {totalNonHostCount}
+                  </div>
+                </div>
+
+                <div className="rounded-xl bg-stone-50 dark:bg-stone-900/70 border border-stone-200/80 dark:border-stone-800 p-2 sm:p-3">
+                  <div className="text-[10px] sm:text-[11px] text-stone-500 dark:text-stone-400 truncate">
+                    Giới hạn KINH
+                  </div>
+                  <div className="text-sm sm:text-lg font-bold tabular-nums mt-0.5 text-emerald-700 dark:text-emerald-400">
+                    {detail.room.maxWinners ?? 200} người
                   </div>
                 </div>
 
@@ -502,7 +633,7 @@ export function LobbyPage() {
 
               <div className="pt-2 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2 border-t border-stone-200 dark:border-stone-800">
                 <span className="text-[11px] sm:text-xs text-stone-500 dark:text-stone-400">
-                  {nonHostPlayers.length === 0
+                  {totalNonHostCount === 0
                     ? 'Đang chờ người chơi khác tham gia phòng qua mã mời.'
                     : 'Mọi người chơi vào phòng đã ở trạng thái sẵn sàng.'}
                 </span>
@@ -543,6 +674,8 @@ export function LobbyPage() {
                 onKickPlayer={(id) => void handleKick(id)}
                 onReportPlayer={(id, name) => setReportTarget({ id, name })}
                 onCloseRoom={() => setCloseConfirmOpen(true)}
+                onRefreshPlayers={() => void handleRefreshPlayers()}
+                refreshingPlayers={refreshingPlayers}
               />
             </div>
           </div>
@@ -569,38 +702,15 @@ export function LobbyPage() {
                     index={0}
                     calledNumbers={[]}
                     markedNumbers={new Set()}
-                    markMode={me?.markMode ?? 'auto'}
+                    markMode="auto"
                     interactive={false}
                   />
                 )}
 
                 <div className="rounded-2xl bg-white dark:bg-[#1F1A18] border border-stone-200 dark:border-stone-800 p-2 sm:p-2.5 shadow-sm flex flex-wrap items-center justify-between gap-2">
-                  <div className="grid grid-cols-2 p-0.5 sm:p-1 rounded-lg sm:rounded-xl bg-stone-100 dark:bg-stone-900">
-                    <button
-                      type="button"
-                      onClick={() => void handleMarkModeChange('auto')}
-                      className={cn(
-                        'min-h-[30px] sm:min-h-[32px] px-2 sm:px-2.5 rounded-md sm:rounded-lg text-[11px] sm:text-xs font-semibold transition-colors whitespace-nowrap',
-                        (me?.markMode ?? 'auto') === 'auto'
-                          ? 'bg-white dark:bg-stone-800 shadow-xs text-stone-900 dark:text-white'
-                          : 'text-stone-500'
-                      )}
-                    >
-                      Tự động
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void handleMarkModeChange('manual')}
-                      className={cn(
-                        'min-h-[30px] sm:min-h-[32px] px-2 sm:px-2.5 rounded-md sm:rounded-lg text-[11px] sm:text-xs font-semibold transition-colors whitespace-nowrap',
-                        me?.markMode === 'manual'
-                          ? 'bg-white dark:bg-stone-800 shadow-xs text-stone-900 dark:text-white'
-                          : 'text-stone-500'
-                      )}
-                    >
-                      Thủ công
-                    </button>
-                  </div>
+                  <span className="text-[11px] sm:text-xs font-medium text-emerald-700 dark:text-emerald-400">
+                    Tự động ghi nhận số được gọi
+                  </span>
 
                   <div className="flex items-center justify-center sm:justify-end gap-2 ml-auto">
                     {canStart ? (
@@ -637,6 +747,7 @@ export function LobbyPage() {
                 onKickPlayer={(id) => void handleKick(id)}
                 onReportPlayer={(id, name) => setReportTarget({ id, name })}
                 onCloseRoom={() => setCloseConfirmOpen(true)}
+                refreshingPlayers={refreshingPlayers}
               />
             </div>
           </div>

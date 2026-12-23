@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Check, Copy, Crown, Flag, Power, QrCode, UserX } from 'lucide-react';
+import { Check, Copy, Crown, Flag, Power, QrCode, RefreshCw, UserX } from 'lucide-react';
 import { useApp } from '../store/AppContext';
 import type { RoomPlayer, RoomSummary } from '../types';
 import { cn } from '../utils/cn';
@@ -16,6 +16,9 @@ interface RoomPlayersPanelProps {
   onKickPlayer?: (userId: string) => void;
   onReportPlayer?: (userId: string, displayName: string) => void;
   onCloseRoom?: () => void;
+  onRefreshPlayers?: () => void;
+  refreshingPlayers?: boolean;
+  winnerUserIds?: string[];
 }
 
 export function RoomPlayersPanel({
@@ -26,10 +29,14 @@ export function RoomPlayersPanel({
   onKickPlayer,
   onReportPlayer,
   onCloseRoom,
+  onRefreshPlayers,
+  refreshingPlayers = false,
+  winnerUserIds = [],
 }: RoomPlayersPanelProps) {
   const { showToast } = useApp();
   const [copied, setCopied] = useState(false);
   const [qrOpen, setQrOpen] = useState(false);
+  const winnerSet = new Set(winnerUserIds);
 
   // Luôn đảm bảo Host đứng ở vị trí số 1
   const orderedPlayers = [...players].sort((a, b) => {
@@ -51,7 +58,7 @@ export function RoomPlayersPanel({
   };
 
   return (
-    <div className="rounded-xl sm:rounded-2xl bg-white dark:bg-[#1F1A18] border border-stone-200 dark:border-stone-800 p-2.5 sm:p-4 shadow-sm flex flex-col max-h-full min-h-0 space-y-2.5 sm:space-y-4">
+    <div className="rounded-xl sm:rounded-2xl bg-white dark:bg-[#1F1A18] border border-stone-200 dark:border-stone-800 p-2.5 sm:p-3.5 shadow-sm flex flex-col h-full max-h-full min-h-0 space-y-2 sm:space-y-3">
       {/* Thông tin phòng: Tên phòng & Mã phòng */}
       <div className="shrink-0 space-y-1.5 sm:space-y-2 pb-2 sm:pb-3 border-b border-stone-200 dark:border-stone-800">
         <div className="flex items-start justify-between gap-2">
@@ -60,7 +67,10 @@ export function RoomPlayersPanel({
               {room.name}
             </h2>
             <p className="text-[11px] sm:text-xs text-stone-500 dark:text-stone-400 mt-0.5">
-              {getSpeedLabel(room.callSpeed)} · {getCallModeLabel(room.callMode)}
+              {getSpeedLabel(room.callSpeed)} · {getCallModeLabel(room.callMode)} ·{' '}
+              {winnerUserIds.length > 0
+                ? `KINH ${winnerUserIds.length}/${room.maxWinners ?? 200}`
+                : `Tối đa ${room.maxWinners ?? 200} KINH`}
             </p>
           </div>
         </div>
@@ -108,15 +118,52 @@ export function RoomPlayersPanel({
       {/* Danh sách người chơi trong phòng - Host ở vị trí #1 */}
       <div className="flex-1 min-h-0 flex flex-col space-y-1.5 sm:space-y-2">
         <div className="shrink-0 flex items-center justify-between text-[11px] sm:text-xs font-bold text-stone-700 dark:text-stone-300">
-          <span>Người chơi</span>
+          <div className="flex items-center gap-1.5">
+            <span>Người chơi</span>
+            {onRefreshPlayers && (isCurrentUserHost || room.status !== 'waiting') && (
+              <button
+                type="button"
+                onClick={onRefreshPlayers}
+                disabled={refreshingPlayers}
+                aria-label="Làm mới danh sách người chơi"
+                title="Làm mới danh sách người chơi"
+                className="p-0.5 rounded text-stone-400 hover:text-red-700 dark:hover:text-amber-300 disabled:opacity-40"
+              >
+                <RefreshCw
+                  className={cn('w-3 h-3', refreshingPlayers && 'animate-spin')}
+                />
+              </button>
+            )}
+          </div>
           <span className="tabular-nums text-stone-500 dark:text-stone-400">
-            {orderedPlayers.length}/{room.maxPlayers}
+            {isCurrentUserHost && room.status === 'waiting'
+              ? orderedPlayers.length || room.playerCount
+              : room.playerCount || orderedPlayers.length}
+            /{room.maxPlayers}
           </span>
         </div>
 
-        <div className="flex-1 min-h-0 divide-y divide-stone-100 dark:divide-stone-800 max-h-[280px] sm:max-h-[380px] overflow-y-auto thin-scrollbar">
+        {!isCurrentUserHost && room.status === 'waiting' ? (
+          <div className="rounded-xl bg-stone-50 dark:bg-stone-900/70 border border-stone-200/80 dark:border-stone-800 p-3 space-y-1.5 text-[11px] sm:text-xs text-stone-600 dark:text-stone-300">
+            <div className="font-semibold text-stone-900 dark:text-stone-100 tabular-nums">
+              Hiện có {room.playerCount || orderedPlayers.length}/{room.maxPlayers} người trong phòng chờ
+            </div>
+            <p className="leading-relaxed text-stone-500 dark:text-stone-400">
+              Chỉ chủ phòng theo dõi danh sách trong lúc chờ. Danh sách đầy đủ sẽ hiển thị cho mọi người ngay khi ván đấu bắt đầu.
+            </p>
+          </div>
+        ) : (
+          <>
+            {refreshingPlayers && orderedPlayers.length < room.playerCount && (
+              <p className="text-[10px] sm:text-[11px] text-stone-400 dark:text-stone-500">
+                Đang cập nhật danh sách người chơi...
+              </p>
+            )}
+
+            <div className="flex-1 min-h-0 divide-y divide-stone-100 dark:divide-stone-800 overflow-y-auto thin-scrollbar">
           {orderedPlayers.map((p, index) => {
             const isMe = p.userId === currentUserId;
+            const hasWon = winnerSet.has(p.userId);
             return (
               <div
                 key={p.userId}
@@ -138,6 +185,11 @@ export function RoomPlayersPanel({
                           aria-label="Chủ phòng"
                         />
                       )}
+                      {hasWon && (
+                        <span className="px-1.5 py-0.5 rounded bg-emerald-100 dark:bg-emerald-900/60 text-emerald-800 dark:text-emerald-300 text-[9px] font-extrabold leading-none shrink-0">
+                          KINH
+                        </span>
+                      )}
                     </div>
                     <div className="text-[10px] sm:text-[11px] text-stone-500 dark:text-stone-400">
                       {p.isHost
@@ -150,6 +202,8 @@ export function RoomPlayersPanel({
                             ? 'Bot · Đã nhận tờ · Sẵn sàng'
                             : 'Đã nhận tờ · Sẵn sàng'
                           : 'Đang cấp tờ...'
+                        : hasWon
+                        ? 'Đã KINH'
                         : p.isBot
                         ? 'Bot · Đang chơi'
                         : 'Đang chơi'}
@@ -183,7 +237,9 @@ export function RoomPlayersPanel({
               </div>
             );
           })}
-        </div>
+            </div>
+          </>
+        )}
       </div>
 
       {isCurrentUserHost && onCloseRoom && (

@@ -202,6 +202,7 @@ function buildBotHostedRoom(options: {
       isPublic: true,
       hasPassword: false,
       maxPlayers: 12,
+      maxWinners: 2,
       playerCount: players.length,
       status: 'waiting',
       callSpeed: options.callSpeed,

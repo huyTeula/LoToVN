@@ -68,6 +68,52 @@
   }
 }
 
+/* Hiệu ứng nổi bật khi nút báo KINH đã sẵn sàng */
+@keyframes kinhGlow {
+  0%, 100% {
+    transform: scale(1);
+    box-shadow:
+      0 0 0 0 rgba(245, 158, 11, 0.72),
+      0 6px 18px -2px rgba(217, 119, 6, 0.55);
+  }
+  50% {
+    transform: scale(1.035);
+    box-shadow:
+      0 0 0 9px rgba(245, 158, 11, 0),
+      0 10px 26px -2px rgba(234, 88, 12, 0.72);
+  }
+}
+
+@keyframes kinhShimmer {
+  0% {
+    transform: translateX(-130%) skewX(-18deg);
+  }
+  55%, 100% {
+    transform: translateX(230%) skewX(-18deg);
+  }
+}
+
+@keyframes bellRing {
+  0%, 100% {
+    transform: rotate(0deg);
+  }
+  12% {
+    transform: rotate(16deg);
+  }
+  24% {
+    transform: rotate(-14deg);
+  }
+  36% {
+    transform: rotate(10deg);
+  }
+  48% {
+    transform: rotate(-8deg);
+  }
+  60% {
+    transform: rotate(0deg);
+  }
+}
+
 .animate-ball-roll {
   animation: lotoBallRoll 420ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
@@ -80,13 +126,42 @@
   animation: stampPop 220ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
+.animate-kinh-ready {
+  position: relative;
+  overflow: hidden;
+  animation: kinhGlow 1.35s ease-in-out infinite;
+}
+
+.animate-kinh-ready::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  width: 45%;
+  background: linear-gradient(
+    90deg,
+    rgba(255, 255, 255, 0) 0%,
+    rgba(255, 255, 255, 0.58) 50%,
+    rgba(255, 255, 255, 0) 100%
+  );
+  animation: kinhShimmer 2.1s ease-in-out infinite;
+  pointer-events: none;
+}
+
+.animate-bell-ring {
+  animation: bellRing 1.4s ease-in-out infinite;
+  transform-origin: top center;
+}
+
 @media (prefers-reduced-motion: reduce) {
   html {
     scroll-behavior: auto;
   }
   .animate-ball-roll,
   .animate-cell-shake,
-  .animate-stamp-pop {
+  .animate-stamp-pop,
+  .animate-kinh-ready,
+  .animate-kinh-ready::after,
+  .animate-bell-ring {
     animation: none !important;
   }
   *,

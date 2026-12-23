@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Link, useNavigate, useParams } from 'react-router-dom';
+import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import {
   AlertCircle,
+  Award,
   Bell,
   Megaphone,
   Pause,
@@ -25,11 +26,25 @@ import {
 import { NumberBoard } from '../components/NumberBoard';
 import { RoomPlayersPanel } from '../components/RoomPlayersPanel';
 import veData from '../data/ve.json';
+import { checkRowWin } from '../game/rules';
 import { useSound } from '../hooks/useSound';
-import { USE_MOCK, ServiceError, gameHub, gameService, roomService } from '../services';
+import {
+  USE_MOCK,
+  ServiceError,
+  gameHub,
+  gameService,
+  isFirebaseConfigured,
+  roomService,
+} from '../services';
 import { BOT_MODE_CHANGED_EVENT } from '../services/botScript';
+import {
+  getRoomRosterFirestore,
+  processKinhClaimAsHostFirestore,
+  subscribeMyClaimFirestore,
+  subscribeRoomClaimsHostFirestore,
+} from '../services/firebaseRoomStore';
 import { useApp } from '../store/AppContext';
-import type { HubConnectionState, LotoTicket as LotoTicketModel, MarkMode, RoomDetail } from '../types';
+import type { HubConnectionState, LotoTicket as LotoTicketModel, RoomDetail } from '../types';
 import {
   clearActiveRoomSession,
   clearExplicitRoomLeave,
@@ -40,12 +55,14 @@ import {
 } from '../utils/activeRoomStorage';
 import { cn } from '../utils/cn';
 import { getSpeedLabel, getSpeedMs } from '../utils/format';
+import { mergeRoomLiteUpdate } from '../utils/roomDetailMerge';
 
 const VE_MAP = veData as Record<string, string>;
 
 export function PlayPage() {
   const { code = '' } = useParams();
   const navigate = useNavigate();
+  const location = useLocation();
   const {
     user,
     t,
@@ -57,8 +74,6 @@ export function PlayPage() {
     setVoiceEnabled,
     volume,
     setVolume,
-    confirmBeforeKinh,
-    setConfirmBeforeKinh,
     botMode,
   } = useApp();
   const {
@@ -83,15 +98,72 @@ export function PlayPage() {
   const [callingManual, setCallingManual] = useState(false);
   const [autoRandomRunning, setAutoRandomRunning] = useState(false);
   const [restoredTicket, setRestoredTicket] = useState<LotoTicketModel | null>(null);
-  const [restoredMarkMode, setRestoredMarkMode] = useState<MarkMode | null>(null);
+  const [refreshingPlayers, setRefreshingPlayers] = useState(false);
+  const [victoryModalOpen, setVictoryModalOpen] = useState(false);
   const [reportTarget, setReportTarget] = useState<{ id: string; name: string } | null>(
     null
   );
 
   const lastSpokenRef = useRef<number | null>(null);
   const callingLockRef = useRef(false);
+  const claimingKinhRef = useRef(false);
+  const autoClaimedKeyRef = useRef<string | null>(null);
+  const roundEndedKeyRef = useRef<string | null>(null);
   const autoRandomTimerRef = useRef<number | null>(null);
+  const refreshingPlayersRef = useRef(false);
+  const loadedRosterKeyRef = useRef<string | null>(null);
+  const processingClaimIdsRef = useRef<Set<string>>(new Set());
+  const myClaimUnsubRef = useRef<(() => void) | null>(null);
+  const detailRef = useRef<RoomDetail | null>(null);
   const userId = user?.id ?? null;
+
+  useEffect(() => {
+    return () => {
+      myClaimUnsubRef.current?.();
+      myClaimUnsubRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    detailRef.current = detail;
+  }, [detail]);
+
+  const stopAutoRandom = useCallback(() => {
+    setAutoRandomRunning(false);
+    if (autoRandomTimerRef.current !== null) {
+      window.clearTimeout(autoRandomTimerRef.current);
+      autoRandomTimerRef.current = null;
+    }
+  }, []);
+
+  const markRoundEndedLocally = useCallback(
+    (roomCode: string, matchId: string | null | undefined, summary: RoomDetail['gameState']['roundSummary']) => {
+      stopAutoRandom();
+      stopSpeech();
+      clearActiveRoomSession();
+      const key = `${roomCode.toUpperCase()}_${matchId ?? summary?.matchId ?? 'round'}`;
+      if (roundEndedKeyRef.current !== key) {
+        roundEndedKeyRef.current = key;
+        playVictoryFanfare();
+        void refreshUser();
+      }
+      setVictoryModalOpen(true);
+      setDetail((prev) =>
+        prev
+          ? {
+              ...prev,
+              room: { ...prev.room, status: 'finished' },
+              gameState: {
+                ...prev.gameState,
+                status: 'finished',
+                roundSummary: summary ?? prev.gameState.roundSummary,
+              },
+            }
+          : prev
+      );
+    },
+    [playVictoryFanfare, refreshUser, stopAutoRandom, stopSpeech]
+  );
 
   const loadRoom = useCallback(async () => {
     if (!userId) return;
@@ -99,7 +171,17 @@ export function PlayPage() {
     setError(null);
     clearExplicitRoomLeave();
     try {
-      const data = await roomService.joinRoom(code);
+      const navState = location.state as { prefetchedRoom?: RoomDetail } | null;
+      const prefetched = navState?.prefetchedRoom;
+      const normalized = code.trim().toUpperCase();
+      const canUsePrefetched = Boolean(
+        prefetched &&
+          prefetched.room.code.toUpperCase() === normalized &&
+          prefetched.players.some((p) => p.userId === userId)
+      );
+      const data = canUsePrefetched && prefetched
+        ? prefetched
+        : await roomService.joinRoom(code);
       setDetail(data);
 
       const meJoined = data.players.find((p) => p.userId === userId);
@@ -120,17 +202,29 @@ export function PlayPage() {
         setRestoredTicket(
           data.gameState.myTickets.length === 0 ? saved.selectedTicket : null
         );
-        setRestoredMarkMode(saved.markMode);
       } else {
         setRestoredTicket(null);
-        setRestoredMarkMode(null);
       }
       setManualMarked(mergedMarks);
 
+      const alreadyWonOnLoad = Boolean(
+        !meJoined?.isHost &&
+          data.gameState.roundSummary?.winners.some((w) => w.userId === userId) &&
+          (!data.gameState.matchId ||
+            !data.gameState.roundSummary.matchId ||
+            data.gameState.roundSummary.matchId === data.gameState.matchId)
+      );
+
       if (data.room.status === 'finished') {
         clearActiveRoomSession();
+        setVictoryModalOpen(true);
       } else if (data.room.status === 'waiting') {
+        setVictoryModalOpen(false);
         navigate(`/rooms/${data.room.code}`, { replace: true });
+      } else if (alreadyWonOnLoad) {
+        setVictoryModalOpen(true);
+      } else {
+        setVictoryModalOpen(false);
       }
     } catch (err) {
       if (err instanceof ServiceError && err.code === 'ROOM_NOT_FOUND') {
@@ -140,7 +234,7 @@ export function PlayPage() {
     } finally {
       setLoading(false);
     }
-  }, [code, navigate, userId]);
+  }, [code, location.state, navigate, userId]);
 
   useEffect(() => {
     if (!userId) return;
@@ -162,20 +256,9 @@ export function PlayPage() {
     let active = true;
 
     void gameHub.connect(detail.room.code, {
-      onConnectionStateChange: async (state) => {
+      onConnectionStateChange: (state) => {
         if (!active) return;
         setConnState(state);
-        if (state === 'connected' && !hasExplicitRoomLeave(detail.room.code)) {
-          try {
-            const latest = await roomService.getRoom(detail.room.code);
-            if (!active || hasExplicitRoomLeave(latest.room.code)) return;
-            const stillInRoom = latest.players.some((p) => p.userId === user.id);
-            if (!stillInRoom && latest.room.status !== 'finished') return;
-            setDetail(latest);
-          } catch {
-            // Bỏ qua nếu phòng vừa đóng
-          }
-        }
       },
       onRoomUpdated: (updated) => {
         if (!active || hasExplicitRoomLeave(updated.room.code)) return;
@@ -201,11 +284,22 @@ export function PlayPage() {
         });
 
         if (updated.room.status === 'finished') {
-          setAutoRandomRunning(false);
+          stopAutoRandom();
           clearActiveRoomSession();
         } else if (updated.room.status === 'waiting') {
-          setAutoRandomRunning(false);
+          stopAutoRandom();
           navigate(`/rooms/${updated.room.code}`);
+        }
+      },
+      onRoomLiteUpdated: (lite) => {
+        if (!active || hasExplicitRoomLeave(lite.room.code)) return;
+        setDetail((prev) => (prev ? mergeRoomLiteUpdate(prev, lite) : prev));
+        if (lite.room.status === 'finished') {
+          stopAutoRandom();
+          clearActiveRoomSession();
+        } else if (lite.room.status === 'waiting') {
+          stopAutoRandom();
+          navigate(`/rooms/${lite.room.code}`);
         }
       },
       onNumberCalled: (ev) => {
@@ -233,31 +327,46 @@ export function PlayPage() {
           'warning'
         );
       },
-      onRoundEnded: (summary) => {
+      onWinnersAdded: (newWinners, summary) => {
         if (!active) return;
-        setAutoRandomRunning(false);
-        stopSpeech();
-        playVictoryFanfare();
-        clearActiveRoomSession();
         setDetail((prev) =>
           prev
             ? {
                 ...prev,
-                room: { ...prev.room, status: 'finished' },
-                gameState: { ...prev.gameState, status: 'finished', roundSummary: summary },
+                gameState: {
+                  ...prev.gameState,
+                  roundSummary: summary,
+                },
               }
             : prev
         );
-        void refreshUser();
+        playVictoryFanfare();
+        const meWonNow = newWinners.some((w) => w.userId === user.id);
+        if (meWonNow) {
+          void refreshUser();
+          setVictoryModalOpen(true);
+          return;
+        }
+        const names = newWinners.map((w) => w.displayName).join(', ');
+        showToast(
+          `${names} vừa báo KINH! Phòng chơi vẫn tiếp tục bình thường.`,
+          'success'
+        );
+      },
+      onRoundEnded: (summary) => {
+        if (!active) return;
+        markRoundEndedLocally(summary.roomCode, summary.matchId, summary);
       },
       onKicked: (reason) => {
         if (!active) return;
+        stopAutoRandom();
         clearActiveRoomSession();
         showToast(reason || 'Bạn đã bị mời khỏi phòng.', 'warning');
         navigate('/');
       },
       onRoomClosed: (reason) => {
         if (!active) return;
+        stopAutoRandom();
         clearActiveRoomSession();
         showToast(reason || 'Chủ phòng đã kết thúc phòng chơi.', 'info');
         navigate('/');
@@ -276,14 +385,16 @@ export function PlayPage() {
     showToast,
     announceNumber,
     stopSpeech,
-    playVictoryFanfare,
-    refreshUser,
+    stopAutoRandom,
+    markRoundEndedLocally,
   ]);
 
   useEffect(() => {
     if (!detail?.room.code || typeof window === 'undefined') return;
     const roomCode = detail.room.code;
+    const isLocalBotHosted = detail.room.hostId.startsWith('bot_');
     const onBotModeChanged = () => {
+      if (!isLocalBotHosted) return;
       void roomService
         .getRoom(roomCode)
         .then((refreshed) => {
@@ -299,7 +410,7 @@ export function PlayPage() {
     return () => {
       window.removeEventListener(BOT_MODE_CHANGED_EVENT, onBotModeChanged);
     };
-  }, [detail?.room.code, navigate, stopSpeech]);
+  }, [detail?.room.code, detail?.room.hostId, navigate, stopSpeech]);
 
   useEffect(() => {
     if (!detail || !user) return;
@@ -322,52 +433,83 @@ export function PlayPage() {
       roomStatus: detail.room.status,
       selectedTicket: activeTicket,
       candidateTickets: activePlayer.isHost ? [] : detail.gameState.candidateTickets,
-      markMode: activePlayer.markMode ?? restoredMarkMode ?? 'auto',
+      markMode: 'auto',
       markedNumbers: activePlayer.isHost ? [] : Array.from(manualMarked),
     });
-  }, [detail, manualMarked, user, restoredTicket, restoredMarkMode]);
-
-  const stopAutoRandom = useCallback(() => {
-    setAutoRandomRunning(false);
-    if (autoRandomTimerRef.current !== null) {
-      window.clearTimeout(autoRandomTimerRef.current);
-      autoRandomTimerRef.current = null;
-    }
-  }, []);
+  }, [detail, manualMarked, user, restoredTicket]);
 
   const performCallNextNumber = useCallback(
     async (roomCode: string): Promise<'called' | 'stopped' | 'skipped'> => {
+      if (detailRef.current?.room.status !== 'playing') {
+        stopAutoRandom();
+        return 'stopped';
+      }
       if (callingLockRef.current) return 'skipped';
       callingLockRef.current = true;
       setCallingManual(true);
       try {
         const nextNum = await gameService.callNextNumber(roomCode);
-        const updated = await roomService.getRoom(roomCode);
-        setDetail(updated);
-        if (updated.room.status === 'finished') {
+        const current = detailRef.current;
+        const isFinished = current?.room.status === 'finished';
+        const prevCalled = current?.gameState.calledNumbers ?? [];
+        const nextCalled = prevCalled.includes(nextNum)
+          ? prevCalled
+          : [...prevCalled, nextNum];
+        const nextCalledLength = nextCalled.length;
+
+        setDetail((prev) => {
+          if (!prev) return prev;
+          const alreadyHas = prev.gameState.calledNumbers.includes(nextNum);
+          const mergedCalled = alreadyHas
+            ? prev.gameState.calledNumbers
+            : [...prev.gameState.calledNumbers, nextNum];
+          return {
+            ...prev,
+            gameState: {
+              ...prev.gameState,
+              calledNumbers: mergedCalled,
+              lastCalledNumber: nextNum,
+            },
+          };
+        });
+        if (isFinished) {
           stopAutoRandom();
-          stopSpeech();
-          playVictoryFanfare();
-          clearActiveRoomSession();
-          void refreshUser();
           return 'stopped';
         }
+        if (
+          botMode &&
+          (!isFirebaseConfigured || current?.room.hostId.startsWith('bot_'))
+        ) {
+          const refreshed = await roomService.getRoom(roomCode);
+          if (refreshed.room.status === 'finished' && refreshed.gameState.roundSummary) {
+            markRoundEndedLocally(
+              roomCode,
+              refreshed.gameState.matchId,
+              refreshed.gameState.roundSummary
+            );
+            return 'stopped';
+          }
+        }
         announceNumber(nextNum);
-        if (updated.gameState.calledNumbers.length >= 90) {
+        if (nextCalledLength >= 90) {
           stopAutoRandom();
           return 'stopped';
         }
         return 'called';
       } catch (err) {
         stopAutoRandom();
-        showToast(err instanceof Error ? err.message : 'Không thể hô số.', 'error');
+        if (err instanceof ServiceError && err.code === 'INVALID_STATE') {
+          showToast('Ván đấu đã kết thúc.', 'info');
+        } else {
+          showToast(err instanceof Error ? err.message : 'Không thể hô số.', 'error');
+        }
         return 'stopped';
       } finally {
         callingLockRef.current = false;
         setCallingManual(false);
       }
     },
-    [announceNumber, playVictoryFanfare, refreshUser, showToast, stopAutoRandom, stopSpeech]
+    [announceNumber, botMode, markRoundEndedLocally, showToast, stopAutoRandom]
   );
 
   useEffect(() => {
@@ -403,7 +545,10 @@ export function PlayPage() {
     const scheduleNext = (delayMs: number) => {
       if (cancelled) return;
       autoRandomTimerRef.current = window.setTimeout(async () => {
-        if (cancelled) return;
+        if (cancelled || detailRef.current?.room.status !== 'playing') {
+          stopAutoRandom();
+          return;
+        }
         const result = await performCallNextNumber(roomCode);
         if (!cancelled && result !== 'stopped') {
           scheduleNext(intervalMs);
@@ -439,7 +584,304 @@ export function PlayPage() {
     detail?.room.status,
     user?.id,
     performCallNextNumber,
+    stopAutoRandom,
   ]);
+
+  const executeClaimKinh = useCallback(
+    async (ticketId: string) => {
+      setConfirmKinhTicketId(null);
+      const current = detailRef.current;
+      if (!current || !userId) return;
+      const meCurrent = current.players.find((p) => p.userId === userId);
+      const eliminatedNow =
+        !meCurrent?.isHost &&
+        (current.gameState.eliminatedUserIds.includes(userId) ||
+          Boolean(meCurrent?.isEliminated));
+      if (
+        claimingKinhRef.current ||
+        eliminatedNow ||
+        current.room.status !== 'playing'
+      ) {
+        return;
+      }
+      claimingKinhRef.current = true;
+      setClaimingKinh(true);
+      const authoritativeTicketId = current.gameState.myTickets[0]?.id ?? ticketId;
+      try {
+        const res = await gameService.claimKinh(current.room.code, {
+          ticketId: authoritativeTicketId,
+        });
+        if (res.valid) {
+          playVictoryFanfare();
+          void refreshUser();
+          const maxWinners = current.room.maxWinners ?? 200;
+          if (res.summary && res.summary.winners.length >= maxWinners) {
+            markRoundEndedLocally(
+              current.room.code,
+              current.gameState.matchId,
+              res.summary
+            );
+            showToast(
+              `Chúc mừng bạn đã KINH! Phòng đã đủ ${maxWinners} người thắng nên ván đấu kết thúc.`,
+              'success'
+            );
+          } else {
+            if (res.summary) {
+              setDetail((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      gameState: {
+                        ...prev.gameState,
+                        roundSummary: res.summary ?? prev.gameState.roundSummary,
+                      },
+                    }
+                  : prev
+              );
+            }
+            setVictoryModalOpen(true);
+            showToast(
+              res.summary && maxWinners < 200
+                ? `Chúc mừng bạn đã KINH! (${res.summary.winners.length}/${maxWinners}) Có thể thu gọn hoặc mở lại trình chủ phòng.`
+                : 'Chúc mừng bạn đã KINH! Có thể thu gọn hoặc mở lại trình chủ phòng.',
+              'success'
+            );
+          }
+        } else if (res.pending) {
+          showToast(
+            res.reason || 'Đã gửi báo KINH tới chủ phòng để xác nhận...',
+            'info'
+          );
+          const matchId = current.gameState.matchId;
+          if (isFirebaseConfigured && matchId && !current.room.hostId.startsWith('bot_')) {
+            myClaimUnsubRef.current?.();
+            myClaimUnsubRef.current = subscribeMyClaimFirestore(
+              current.room.code,
+              userId,
+              matchId,
+              {
+                onResolved: (claim) => {
+                  myClaimUnsubRef.current?.();
+                  myClaimUnsubRef.current = null;
+                  if (claim.status === 'approved') {
+                    playVictoryFanfare();
+                    void refreshUser();
+                    setVictoryModalOpen(true);
+                    showToast(
+                      'Chúc mừng bạn đã KINH! Chủ phòng đã xác nhận tờ vé hợp lệ.',
+                      'success'
+                    );
+                  } else if (claim.status === 'eliminated' || claim.status === 'rejected') {
+                    playErrorBuzz();
+                    showToast(
+                      claim.reason ||
+                        (claim.status === 'eliminated'
+                          ? 'Báo KINH chưa chính xác! Bạn bị loại khỏi ván này.'
+                          : 'Chưa đủ 5 số trên cùng một hàng.'),
+                      'error'
+                    );
+                    if (claim.status === 'eliminated') {
+                      setDetail((prev) => {
+                        if (!prev) return prev;
+                        const eliminatedUserIds = prev.gameState.eliminatedUserIds.includes(userId)
+                          ? prev.gameState.eliminatedUserIds
+                          : [...prev.gameState.eliminatedUserIds, userId];
+                        return {
+                          ...prev,
+                          players: prev.players.map((p) =>
+                            p.userId === userId ? { ...p, isEliminated: true } : p
+                          ),
+                          gameState: { ...prev.gameState, eliminatedUserIds },
+                        };
+                      });
+                    }
+                  }
+                },
+              }
+            );
+          }
+        } else if (res.summary) {
+          markRoundEndedLocally(
+            current.room.code,
+            current.gameState.matchId,
+            res.summary
+          );
+          showToast(res.reason || 'Ván đấu đã kết thúc.', 'info');
+        } else {
+          playErrorBuzz();
+          showToast(
+            res.eliminated
+              ? 'Báo KINH chưa chính xác! Bạn bị loại khỏi ván này.'
+              : res.reason || 'Chưa đủ 5 số trên cùng một hàng.',
+            'error'
+          );
+          if (res.eliminated) {
+            setDetail((prev) => {
+              if (!prev) return prev;
+              const eliminatedUserIds = prev.gameState.eliminatedUserIds.includes(userId)
+                ? prev.gameState.eliminatedUserIds
+                : [...prev.gameState.eliminatedUserIds, userId];
+              return {
+                ...prev,
+                players: prev.players.map((p) =>
+                  p.userId === userId ? { ...p, isEliminated: true } : p
+                ),
+                gameState: { ...prev.gameState, eliminatedUserIds },
+              };
+            });
+          }
+        }
+      } catch (err) {
+        if (err instanceof ServiceError && err.code === 'INVALID_STATE') {
+          stopAutoRandom();
+          showToast('Ván đấu đã kết thúc.', 'info');
+        } else {
+          showToast(err instanceof Error ? err.message : 'Lỗi báo KINH.', 'error');
+        }
+      } finally {
+        claimingKinhRef.current = false;
+        setClaimingKinh(false);
+      }
+    },
+    [markRoundEndedLocally, playErrorBuzz, playVictoryFanfare, refreshUser, showToast, stopAutoRandom, userId]
+  );
+
+  // Tự động báo KINH ngay khi tờ Lô Tô của người chơi đủ 5 số trên cùng một hàng ngang
+  useEffect(() => {
+    if (!detail || !userId || detail.room.status !== 'playing') return;
+    const meNow = detail.players.find((p) => p.userId === userId);
+    if (!meNow || meNow.isHost) return;
+    const isEliminatedNow =
+      detail.gameState.eliminatedUserIds.includes(userId) || Boolean(meNow.isEliminated);
+    if (isEliminatedNow) return;
+
+    const currentTicketNow = detail.gameState.myTickets[0] ?? restoredTicket;
+    if (!currentTicketNow || detail.gameState.calledNumbers.length < 5) return;
+
+    const summary = detail.gameState.roundSummary;
+    const summaryMatches =
+      summary &&
+      (!detail.gameState.matchId ||
+        !summary.matchId ||
+        summary.matchId === detail.gameState.matchId);
+    const alreadyWonNow = Boolean(
+      summaryMatches && summary.winners.some((w) => w.userId === userId)
+    );
+    if (alreadyWonNow) return;
+
+    const winCheck = checkRowWin(currentTicketNow, detail.gameState.calledNumbers);
+    if (!winCheck.hasWin) return;
+
+    const claimKey = `${detail.room.code}_${detail.gameState.matchId ?? 'round'}_${currentTicketNow.id}`;
+    if (autoClaimedKeyRef.current === claimKey || claimingKinhRef.current) return;
+    autoClaimedKeyRef.current = claimKey;
+
+    void executeClaimKinh(currentTicketNow.id);
+  }, [detail, userId, restoredTicket, executeClaimKinh]);
+
+  const refreshPlayers = useCallback(
+    async (options?: { silent?: boolean; forceRefresh?: boolean }) => {
+      const current = detailRef.current;
+      if (!current || refreshingPlayersRef.current) return;
+      refreshingPlayersRef.current = true;
+      setRefreshingPlayers(true);
+      try {
+        const isRemoteRoster =
+          isFirebaseConfigured &&
+          !current.room.hostId.startsWith('bot_') &&
+          current.room.status !== 'waiting' &&
+          Boolean(current.gameState.matchId);
+        const players = isRemoteRoster
+          ? (await getRoomRosterFirestore(current.room.code, current.gameState.matchId, {
+              forceRefresh: options?.forceRefresh,
+            })) ?? []
+          : await roomService.listRoomPlayers(current.room.code);
+        if (players.length === 0) return;
+        setDetail((prev) => {
+          if (!prev || prev.room.code !== current.room.code) return prev;
+          const eliminatedSet = new Set(prev.gameState.eliminatedUserIds);
+          const syncedPlayers = players.map((p) => ({
+            ...p,
+            isEliminated: p.isHost ? false : p.isEliminated || eliminatedSet.has(p.userId),
+          }));
+          return {
+            ...prev,
+            players: syncedPlayers,
+          };
+        });
+      } catch (err) {
+        if (!options?.silent) {
+          showToast(
+            err instanceof Error ? err.message : 'Không làm mới được danh sách người chơi.',
+            'error'
+          );
+        }
+      } finally {
+        refreshingPlayersRef.current = false;
+        setRefreshingPlayers(false);
+      }
+    },
+    [showToast]
+  );
+
+  // Đọc duy nhất 1 document roster/current (cache trong localStorage theo matchId) khi vào ván đấu
+  const syncedRoomCode = detail?.room.code ?? null;
+  const syncedRoomStatus = detail?.room.status ?? null;
+  const syncedMatchId = detail?.gameState.matchId ?? null;
+  const syncedHostId = detail?.room.hostId ?? null;
+  const isRemoteActiveRoom = Boolean(
+    syncedRoomCode &&
+      syncedHostId &&
+      isFirebaseConfigured &&
+      !syncedHostId.startsWith('bot_') &&
+      syncedRoomStatus !== 'waiting'
+  );
+
+  useEffect(() => {
+    if (!isRemoteActiveRoom || !syncedRoomCode || !syncedMatchId || !userId) return;
+    const key = `${syncedRoomCode}_${syncedMatchId}`;
+    if (loadedRosterKeyRef.current === key) return;
+    loadedRosterKeyRef.current = key;
+    void refreshPlayers({ silent: true, forceRefresh: false });
+  }, [isRemoteActiveRoom, syncedRoomCode, syncedMatchId, userId, refreshPlayers]);
+
+  // Chủ phòng lắng nghe các báo KINH trong claims/{uid} và xác thực tập trung
+  const isRemoteHostPlaying = Boolean(
+    isRemoteActiveRoom &&
+      syncedRoomStatus === 'playing' &&
+      userId &&
+      syncedHostId === userId
+  );
+
+  useEffect(() => {
+    if (!isRemoteHostPlaying || !syncedRoomCode) return;
+    const unsubscribe = subscribeRoomClaimsHostFirestore(syncedRoomCode, {
+      onPendingClaims: (claims) => {
+        for (const claim of claims) {
+          const claimKey = `${claim.matchId}_${claim.userId}_${claim.ticketId}`;
+          if (processingClaimIdsRef.current.has(claimKey)) continue;
+          processingClaimIdsRef.current.add(claimKey);
+          void processKinhClaimAsHostFirestore(syncedRoomCode, claim)
+            .then((result) => {
+              if (result === 'eliminated' || result === 'rejected') {
+                showToast(
+                  result === 'eliminated'
+                    ? `${claim.displayName} báo KINH sai và đã bị loại.`
+                    : `${claim.displayName} báo KINH chưa hợp lệ.`,
+                  'warning'
+                );
+              }
+            })
+            .catch(() => {
+              processingClaimIdsRef.current.delete(claimKey);
+            });
+        }
+      },
+    });
+    return () => {
+      unsubscribe();
+    };
+  }, [isRemoteHostPlaying, syncedRoomCode, showToast]);
 
   if (!user) {
     return (
@@ -485,7 +927,33 @@ export function PlayPage() {
   const isEliminated =
     !isHost &&
     (detail.gameState.eliminatedUserIds.includes(user.id) || Boolean(me?.isEliminated));
-  const markMode = me?.markMode ?? restoredMarkMode ?? 'auto';
+  const totalPlayerCount = detail.room.playerCount || detail.players.length;
+  const activeRoundSummary =
+    detail.gameState.roundSummary &&
+    (detail.room.status === 'finished' ||
+      !detail.gameState.matchId ||
+      !detail.gameState.roundSummary.matchId ||
+      detail.gameState.roundSummary.matchId === detail.gameState.matchId)
+      ? detail.gameState.roundSummary
+      : null;
+  const roundWinners = activeRoundSummary?.winners ?? [];
+  const winnerUserIds = roundWinners.map((w) => w.userId);
+  const hasMyWon = !isHost && winnerUserIds.includes(user.id);
+  const maxWinnersLimit = detail.room.maxWinners ?? 200;
+  const maxWinnersLabel = maxWinnersLimit < 200 ? `/${maxWinnersLimit}` : '';
+
+  const activeWinCheck =
+    !isHost &&
+    !isEliminated &&
+    !hasMyWon &&
+    detail.room.status === 'playing' &&
+    currentTicket &&
+    calledNumbers.length >= 5
+      ? checkRowWin(currentTicket, calledNumbers)
+      : { hasWin: false, winningRows: [] as number[] };
+  const hasWinningRow = activeWinCheck.hasWin;
+  const activeWinningRows = activeWinCheck.winningRows;
+  const canClickKinh = hasMyWon || (hasWinningRow && !claimingKinh);
   const ballEmptyMessage = isHost
     ? autoRandomRunning
       ? `Đang chọn số ngẫu nhiên theo tốc độ ${getSpeedLabel(detail.room.callSpeed)}...`
@@ -493,41 +961,6 @@ export function PlayPage() {
       ? 'Chủ phòng nhấp chọn số trên bảng 1–90 hoặc bấm Chọn ngẫu nhiên.'
       : 'Bấm Chọn ngẫu nhiên để tự quay số hoặc nhấp chọn số trực tiếp.'
     : 'Đang chờ chủ phòng chọn số...';
-
-  const handleMarkModeChange = async (nextMode: MarkMode) => {
-    if (nextMode === markMode) return;
-    if (nextMode === 'manual' && currentTicket) {
-      const calledSet = new Set(calledNumbers);
-      const existingCalledOnTicket = currentTicket.grid
-        .flat()
-        .filter((n): n is number => n !== null && calledSet.has(n));
-      if (existingCalledOnTicket.length > 0 && manualMarked.size === 0) {
-        const merged = new Set(existingCalledOnTicket);
-        setManualMarked(merged);
-        void gameService.syncMarkedNumbers(detail.room.code, Array.from(merged));
-      }
-    }
-    setRestoredMarkMode(nextMode);
-    try {
-      const updated = await roomService.updateSetup(detail.room.code, {
-        ticketCount: 1,
-        markMode: nextMode,
-      });
-      setDetail(updated);
-    } catch {
-      // Nếu máy chủ không cho đổi setup khi đang chơi vẫn giữ thiết lập cục bộ trên máy người chơi
-      setDetail((prev) =>
-        prev
-          ? {
-              ...prev,
-              players: prev.players.map((p) =>
-                p.userId === user.id ? { ...p, markMode: nextMode } : p
-              ),
-            }
-          : prev
-      );
-    }
-  };
 
   const handleManualMark = (num: number) => {
     setManualMarked((prev) => {
@@ -548,44 +981,13 @@ export function PlayPage() {
     showToast(t.play.wrongTapToast, 'warning');
   };
 
-  const executeClaimKinh = async (ticketId: string) => {
-    setConfirmKinhTicketId(null);
-    if (claimingKinh || isEliminated) return;
-    setClaimingKinh(true);
-    try {
-      const res = await gameService.claimKinh(detail.room.code, { ticketId });
-      if (res.valid) {
-        stopSpeech();
-        playVictoryFanfare();
-        clearActiveRoomSession();
-        const updated = await roomService.getRoom(detail.room.code);
-        setDetail(updated);
-        void refreshUser();
-      } else {
-        playErrorBuzz();
-        showToast(
-          res.eliminated
-            ? 'Báo KINH chưa chính xác! Bạn bị loại khỏi ván này.'
-            : res.reason || 'Chưa đủ 5 số trên cùng một hàng.',
-          'error'
-        );
-        const updated = await roomService.getRoom(detail.room.code);
-        setDetail(updated);
-      }
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Lỗi báo KINH.', 'error');
-    } finally {
-      setClaimingKinh(false);
-    }
-  };
-
   const handleKinhClick = () => {
-    if (!currentTicket || isEliminated || detail.room.status !== 'playing') return;
-    if (confirmBeforeKinh) {
-      setConfirmKinhTicketId(currentTicket.id);
-    } else {
-      void executeClaimKinh(currentTicket.id);
+    if (hasMyWon) {
+      setVictoryModalOpen(true);
+      return;
     }
+    if (!currentTicket || !canClickKinh) return;
+    void executeClaimKinh(currentTicket.id);
   };
 
   const handlePickNumber = async (num: number) => {
@@ -602,19 +1004,47 @@ export function PlayPage() {
     setCallingManual(true);
     try {
       const calledNum = await gameService.callNumber(detail.room.code, num);
-      const updated = await roomService.getRoom(detail.room.code);
-      setDetail(updated);
-      if (updated.room.status === 'finished') {
-        stopAutoRandom();
-        stopSpeech();
-        playVictoryFanfare();
-        clearActiveRoomSession();
-        void refreshUser();
-      } else {
+      const isFinished = detailRef.current?.room.status === 'finished';
+      setDetail((prev) => {
+        if (!prev) return prev;
+        const alreadyHas = prev.gameState.calledNumbers.includes(calledNum);
+        const nextCalled = alreadyHas
+          ? prev.gameState.calledNumbers
+          : [...prev.gameState.calledNumbers, calledNum];
+        return {
+          ...prev,
+          gameState: {
+            ...prev.gameState,
+            calledNumbers: nextCalled,
+            lastCalledNumber: calledNum,
+          },
+        };
+      });
+      if (
+        !isFinished &&
+        botMode &&
+        (!isFirebaseConfigured || detail.room.hostId.startsWith('bot_'))
+      ) {
+        const refreshed = await roomService.getRoom(detail.room.code);
+        if (refreshed.room.status === 'finished' && refreshed.gameState.roundSummary) {
+          markRoundEndedLocally(
+            detail.room.code,
+            refreshed.gameState.matchId,
+            refreshed.gameState.roundSummary
+          );
+          return;
+        }
+      }
+      if (!isFinished) {
         announceNumber(calledNum);
       }
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Không thể chọn số này.', 'error');
+      if (err instanceof ServiceError && err.code === 'INVALID_STATE') {
+        stopAutoRandom();
+        showToast('Ván đấu đã kết thúc.', 'info');
+      } else {
+        showToast(err instanceof Error ? err.message : 'Không thể chọn số này.', 'error');
+      }
     } finally {
       callingLockRef.current = false;
       setCallingManual(false);
@@ -688,7 +1118,7 @@ export function PlayPage() {
         message={t.play.reconnecting}
       />
 
-      <div className="w-full max-w-[1320px] mx-auto px-2.5 sm:px-5 py-1.5 sm:py-3 flex-1 min-h-0 flex flex-col gap-1.5 sm:gap-3 overflow-hidden md:overflow-visible">
+      <div className="w-full max-w-[1320px] mx-auto px-2.5 sm:px-5 py-1.5 sm:py-2 flex-1 min-h-0 flex flex-col gap-1.5 sm:gap-2 overflow-hidden">
         {isEliminated && (
           <div
             role="alert"
@@ -717,7 +1147,12 @@ export function PlayPage() {
               </button>
               <button
                 type="button"
-                onClick={() => setMobilePanel('players')}
+                onClick={() => {
+                  setMobilePanel('players');
+                  if (detail.players.length !== detail.room.playerCount) {
+                    void refreshPlayers({ silent: true });
+                  }
+                }}
                 className={cn(
                   'min-h-[30px] px-2 rounded-lg text-[11px] font-semibold truncate',
                   mobilePanel === 'players'
@@ -725,90 +1160,119 @@ export function PlayPage() {
                     : 'text-stone-600 dark:text-stone-300'
                 )}
               >
-                Phòng ({detail.players.length})
+                Phòng ({totalPlayerCount})
               </button>
             </div>
 
-            {/* Giao diện Chủ phòng điều phối & chọn số (không có tờ Lô Tô) */}
-            <div className="flex-1 min-h-0 grid grid-cols-1 md:grid-cols-[minmax(0,1fr)_250px] lg:grid-cols-[minmax(0,1fr)_280px] gap-2 sm:gap-3 lg:gap-4 items-stretch md:items-start">
+            {/* Giao diện Chủ phòng điều phối & chọn số (vừa gọn 1 màn hình, không cuộn) */}
+            <div className="flex-1 min-h-0 h-full grid grid-cols-1 md:grid-cols-[minmax(0,1fr)_260px] lg:grid-cols-[minmax(0,1fr)_290px] grid-rows-[auto_minmax(0,1fr)] md:grid-rows-[auto_minmax(0,1fr)] gap-1.5 sm:gap-2.5 lg:gap-3 items-stretch">
+              {/* Cột trái (md+): Bóng số + Bảng chọn số 1-90 tự co giãn vừa màn hình */}
               <div
                 className={cn(
-                  'min-w-0 min-h-0 flex flex-col gap-1.5 sm:gap-3',
+                  'min-w-0 min-h-0 h-full flex flex-col gap-1.5 sm:gap-2 order-2 md:order-none md:col-start-1 md:row-start-1 md:row-span-2',
                   mobilePanel === 'players' && 'hidden md:flex'
                 )}
               >
-                <LotoBall
-                  lastNumber={lastNumber}
-                  calledCount={calledNumbers.length}
-                  emptyMessage={ballEmptyMessage}
-                />
+                <div className="shrink-0">
+                  <LotoBall
+                    lastNumber={lastNumber}
+                    calledCount={calledNumbers.length}
+                    emptyMessage={ballEmptyMessage}
+                    compact
+                  />
+                </div>
 
-                <div className="shrink-0 rounded-2xl bg-white dark:bg-[#1F1A18] border border-stone-200 dark:border-stone-800 p-1.5 sm:p-2.5 shadow-sm flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5 flex-wrap">
-                    <button
-                      type="button"
-                      onClick={() => setVoiceEnabled(!voiceEnabled)}
-                      className={cn(
-                        'w-8 h-8 sm:w-9 sm:h-9 rounded-lg sm:rounded-xl border flex items-center justify-center transition-colors',
-                        voiceEnabled
-                          ? 'border-emerald-300 bg-emerald-50 text-emerald-800 dark:bg-emerald-950/40 dark:border-emerald-800 dark:text-emerald-300'
-                          : 'border-stone-300 dark:border-stone-700 text-stone-500'
-                      )}
-                      aria-label={voiceEnabled ? t.play.voiceOn : t.play.voiceOff}
-                    >
-                      {voiceEnabled ? (
-                        <Volume2 className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
-                      ) : (
-                        <VolumeX className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
-                      )}
-                    </button>
+                <div className="flex-1 min-h-0">
+                  <NumberBoard
+                    calledNumbers={calledNumbers}
+                    lastNumber={lastNumber}
+                    canPickNumber={detail.room.status === 'playing'}
+                    pickingDisabled={callingManual || autoRandomRunning}
+                    lockedHint={
+                      autoRandomRunning
+                        ? 'Đang quay số ngẫu nhiên — bấm Tạm dừng để tự nhấp chọn số.'
+                        : undefined
+                    }
+                    size="large"
+                    fillHeight
+                    onPickNumber={(num) => void handlePickNumber(num)}
+                  />
+                </div>
+              </div>
 
-                    <button
-                      type="button"
-                      onClick={() => setShowSettings((v) => !v)}
-                      className="w-8 h-8 sm:w-9 sm:h-9 rounded-lg sm:rounded-xl border border-stone-300 dark:border-stone-700 flex items-center justify-center hover:bg-stone-100 dark:hover:bg-stone-800"
-                      aria-label="Cài đặt âm thanh"
-                    >
-                      <Settings className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
-                    </button>
+              {/* Phía trên cột phải (md+): Điều khiển chọn ngẫu nhiên / tạm dừng & âm thanh */}
+              <div
+                className={cn(
+                  'min-w-0 shrink-0 flex flex-col gap-2 order-1 md:order-none md:col-start-2 md:row-start-1',
+                  mobilePanel === 'players' && 'hidden md:flex'
+                )}
+              >
+                <div className="rounded-2xl bg-white dark:bg-[#1F1A18] border border-stone-200 dark:border-stone-800 p-2 sm:p-2.5 shadow-sm flex flex-col gap-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setVoiceEnabled(!voiceEnabled)}
+                        className={cn(
+                          'w-8 h-8 rounded-lg border flex items-center justify-center transition-colors shrink-0',
+                          voiceEnabled
+                            ? 'border-emerald-300 bg-emerald-50 text-emerald-800 dark:bg-emerald-950/40 dark:border-emerald-800 dark:text-emerald-300'
+                            : 'border-stone-300 dark:border-stone-700 text-stone-500'
+                        )}
+                        aria-label={voiceEnabled ? t.play.voiceOn : t.play.voiceOff}
+                      >
+                        {voiceEnabled ? (
+                          <Volume2 className="w-3.5 h-3.5" />
+                        ) : (
+                          <VolumeX className="w-3.5 h-3.5" />
+                        )}
+                      </button>
 
-                    <span className="text-[11px] sm:text-xs font-medium text-stone-500 dark:text-stone-400 px-1 truncate">
+                      <button
+                        type="button"
+                        onClick={() => setShowSettings((v) => !v)}
+                        className="w-8 h-8 rounded-lg border border-stone-300 dark:border-stone-700 flex items-center justify-center hover:bg-stone-100 dark:hover:bg-stone-800 shrink-0"
+                        aria-label="Cài đặt âm thanh"
+                      >
+                        <Settings className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+
+                    <span className="text-[11px] font-medium text-stone-500 dark:text-stone-400 truncate text-right">
                       {autoRandomRunning
-                        ? `Đang quay ngẫu nhiên · ${getSpeedLabel(detail.room.callSpeed)}`
-                        : 'Chủ phòng · Chọn & hô số'}
+                        ? `Tốc độ: ${getSpeedLabel(detail.room.callSpeed)}`
+                        : 'Chọn & hô số'}
                     </span>
                   </div>
 
                   {detail.room.status === 'playing' && !botMode ? (
-                    <div className="flex items-center gap-1.5 ml-auto">
-                      <button
-                        type="button"
-                        onClick={handleToggleAutoRandom}
-                        disabled={calledNumbers.length >= 90 && !autoRandomRunning}
-                        className={cn(
-                          'min-h-[32px] sm:min-h-[38px] px-2.5 sm:px-4 rounded-lg sm:rounded-xl text-[11px] sm:text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap transition-colors disabled:opacity-45',
-                          autoRandomRunning
-                            ? 'bg-amber-500 hover:bg-amber-600 text-stone-950'
-                            : 'bg-stone-900 hover:bg-stone-800 dark:bg-stone-100 dark:hover:bg-white dark:text-stone-900 text-white'
-                        )}
-                      >
-                        {autoRandomRunning ? (
-                          <>
-                            <Pause className="w-3.5 h-3.5" />
-                            <span>Tạm dừng</span>
-                          </>
-                        ) : (
-                          <>
-                            {calledNumbers.length > 0 ? (
-                              <Play className="w-3.5 h-3.5 fill-current" />
-                            ) : (
-                              <Shuffle className="w-3.5 h-3.5" />
-                            )}
-                            <span>Chọn ngẫu nhiên</span>
-                          </>
-                        )}
-                      </button>
-                    </div>
+                    <button
+                      type="button"
+                      onClick={handleToggleAutoRandom}
+                      disabled={calledNumbers.length >= 90 && !autoRandomRunning}
+                      className={cn(
+                        'w-full min-h-[36px] sm:min-h-[40px] px-3 rounded-xl text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors disabled:opacity-45',
+                        autoRandomRunning
+                          ? 'bg-amber-500 hover:bg-amber-600 text-stone-950'
+                          : 'bg-stone-900 hover:bg-stone-800 dark:bg-stone-100 dark:hover:bg-white dark:text-stone-900 text-white'
+                      )}
+                    >
+                      {autoRandomRunning ? (
+                        <>
+                          <Pause className="w-3.5 h-3.5" />
+                          <span>Tạm dừng</span>
+                        </>
+                      ) : (
+                        <>
+                          {calledNumbers.length > 0 ? (
+                            <Play className="w-3.5 h-3.5 fill-current" />
+                          ) : (
+                            <Shuffle className="w-3.5 h-3.5" />
+                          )}
+                          <span>Chọn ngẫu nhiên</span>
+                        </>
+                      )}
+                    </button>
                   ) : (
                     detail.room.callMode === 'manual' &&
                     detail.room.status === 'playing' && (
@@ -816,12 +1280,26 @@ export function PlayPage() {
                         type="button"
                         onClick={() => void handleManualCallNext()}
                         disabled={callingManual}
-                        className="min-h-[32px] sm:min-h-[38px] px-2.5 sm:px-4 rounded-lg sm:rounded-xl bg-stone-900 dark:bg-stone-100 dark:text-stone-900 text-white text-[11px] sm:text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap ml-auto disabled:opacity-45"
+                        className="w-full min-h-[36px] sm:min-h-[40px] px-3 rounded-xl bg-stone-900 dark:bg-stone-100 dark:text-stone-900 text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap disabled:opacity-45"
                       >
                         <Megaphone className="w-3.5 h-3.5" />
                         <span>Ngẫu nhiên</span>
                       </button>
                     )
+                  )}
+
+                  {roundWinners.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setVictoryModalOpen(true)}
+                      className="w-full min-h-[34px] px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors shadow-xs"
+                    >
+                      <Award className="w-3.5 h-3.5 shrink-0" />
+                      <span>
+                        Xem kết quả KINH ({roundWinners.length}
+                        {maxWinnersLabel})
+                      </span>
+                    </button>
                   )}
                 </div>
 
@@ -858,7 +1336,7 @@ export function PlayPage() {
                         </label>
                       </div>
 
-                      <div className="flex items-center gap-3">
+                      <div className="flex items-center gap-2">
                         <span className="text-stone-500 shrink-0">
                           Âm lượng ({Math.round(volume * 100)}%)
                         </span>
@@ -869,42 +1347,29 @@ export function PlayPage() {
                           step={0.05}
                           value={volume}
                           onChange={(e) => setVolume(Number(e.target.value))}
-                          className="flex-1 accent-red-700"
+                          className="flex-1 min-w-0 accent-red-700"
                         />
                         {USE_MOCK && gameHub.simulateReconnect && (
                           <button
                             type="button"
                             onClick={() => gameHub.simulateReconnect?.()}
-                            className="px-2.5 py-1.5 rounded-lg border border-stone-300 dark:border-stone-700 font-medium inline-flex items-center gap-1 shrink-0"
+                            className="px-2 py-1 rounded-lg border border-stone-300 dark:border-stone-700 font-medium inline-flex items-center gap-1 shrink-0"
                           >
-                            <Wifi className="w-3.5 h-3.5" />
-                            <span>Test mạng</span>
+                            <Wifi className="w-3 h-3" />
+                            <span>Test</span>
                           </button>
                         )}
                       </div>
                     </div>
                   </div>
                 )}
-
-                <NumberBoard
-                  calledNumbers={calledNumbers}
-                  lastNumber={lastNumber}
-                  canPickNumber={detail.room.status === 'playing'}
-                  pickingDisabled={callingManual || autoRandomRunning}
-                  lockedHint={
-                    autoRandomRunning
-                      ? 'Đang quay số ngẫu nhiên — bấm Tạm dừng để tự nhấp chọn số.'
-                      : undefined
-                  }
-                  size="large"
-                  onPickNumber={(num) => void handlePickNumber(num)}
-                />
               </div>
 
+              {/* Phía dưới cột phải (md+): Thông tin phòng & danh sách người chơi */}
               <div
                 className={cn(
-                  'min-w-0 min-h-0 flex flex-col',
-                  mobilePanel !== 'players' && 'hidden md:block'
+                  'min-w-0 min-h-0 h-full flex flex-col order-3 md:order-none md:col-start-2 md:row-start-2 row-span-2 md:row-span-1',
+                  mobilePanel !== 'players' && 'hidden md:flex'
                 )}
               >
                 <RoomPlayersPanel
@@ -914,6 +1379,9 @@ export function PlayPage() {
                   isCurrentUserHost
                   onReportPlayer={(id, name) => setReportTarget({ id, name })}
                   onCloseRoom={() => setCloseConfirmOpen(true)}
+                  onRefreshPlayers={() => void refreshPlayers({ forceRefresh: true })}
+                  refreshingPlayers={refreshingPlayers}
+                  winnerUserIds={winnerUserIds}
                 />
               </div>
             </div>
@@ -948,7 +1416,12 @@ export function PlayPage() {
               </button>
               <button
                 type="button"
-                onClick={() => setMobilePanel('players')}
+                onClick={() => {
+                  setMobilePanel('players');
+                  if (detail.players.length !== detail.room.playerCount) {
+                    void refreshPlayers({ silent: true });
+                  }
+                }}
                 className={cn(
                   'min-h-[30px] px-1 rounded-lg text-[11px] font-semibold truncate',
                   mobilePanel === 'players'
@@ -956,12 +1429,12 @@ export function PlayPage() {
                     : 'text-stone-600 dark:text-stone-300'
                 )}
               >
-                Phòng ({detail.players.length})
+                Phòng ({totalPlayerCount})
               </button>
             </div>
 
             {/* Bố cục 3 cột gọn cho người chơi: Trái (Số vừa gọi + Bảng số 1-90) | Giữa (Tờ Lô Tô) | Phải (Phòng & Người chơi) */}
-            <div className="flex-1 min-h-0 grid grid-cols-1 md:grid-cols-[235px_minmax(0,1fr)_225px] lg:grid-cols-[275px_minmax(0,1fr)_270px] gap-2 sm:gap-3 lg:gap-4 items-stretch md:items-start">
+            <div className="flex-1 min-h-0 h-full grid grid-cols-1 md:grid-cols-[235px_minmax(0,1fr)_225px] lg:grid-cols-[275px_minmax(0,1fr)_270px] gap-2 sm:gap-3 lg:gap-4 items-stretch">
               {/* Cột 1: Cụm số vừa gọi + Cụm bảng số 1-90 */}
               <div
                 className={cn(
@@ -993,13 +1466,44 @@ export function PlayPage() {
                 </div>
 
                 <div className="w-full max-w-[460px] mx-auto space-y-1.5 sm:space-y-3 my-auto md:my-0">
+                  {hasMyWon ? (
+                    <div className="rounded-xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-300 dark:border-emerald-700 px-3 py-2 flex items-center justify-between gap-2 text-xs sm:text-sm">
+                      <span className="font-bold text-emerald-900 dark:text-emerald-200 inline-flex items-center gap-1.5 min-w-0 truncate">
+                        <Award className="w-4 h-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                        <span className="truncate">Bạn đã KINH!</span>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setVictoryModalOpen(true)}
+                        className="px-2.5 py-1 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-[11px] sm:text-xs font-semibold shrink-0 whitespace-nowrap"
+                      >
+                        Mở lại kết quả
+                      </button>
+                    </div>
+                  ) : roundWinners.length > 0 ? (
+                    <div className="rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-700 px-3 py-1.5 flex items-center justify-between gap-2 text-xs">
+                      <span className="font-semibold text-amber-900 dark:text-amber-200 truncate">
+                        Đã có {roundWinners.length}
+                        {maxWinnersLabel} người KINH · Ván vẫn tiếp tục
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setVictoryModalOpen(true)}
+                        className="px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-600 text-stone-950 text-[11px] font-bold shrink-0 whitespace-nowrap"
+                      >
+                        Xem
+                      </button>
+                    </div>
+                  ) : null}
+
                   {currentTicket && (
                     <LotoTicket
                       ticket={currentTicket}
                       index={0}
                       calledNumbers={calledNumbers}
                       markedNumbers={manualMarked}
-                      markMode={markMode}
+                      markMode="auto"
+                      winningRows={activeWinningRows}
                       onManualMark={handleManualMark}
                       onWrongTap={handleWrongTap}
                     />
@@ -1036,47 +1540,49 @@ export function PlayPage() {
                         </button>
                       </div>
 
-                      <div
-                        className="grid grid-cols-2 p-0.5 rounded-lg bg-stone-100 dark:bg-stone-900"
-                        role="group"
-                        aria-label="Chế độ đánh dấu số"
-                      >
-                        <button
-                          type="button"
-                          onClick={() => void handleMarkModeChange('auto')}
-                          className={cn(
-                            'min-h-[28px] sm:min-h-[30px] px-2.5 rounded-md text-[11px] font-semibold transition-colors whitespace-nowrap',
-                            markMode === 'auto'
-                              ? 'bg-white dark:bg-stone-800 shadow-xs text-stone-900 dark:text-white'
-                              : 'text-stone-500'
-                          )}
-                        >
-                          Tự động
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void handleMarkModeChange('manual')}
-                          className={cn(
-                            'min-h-[28px] sm:min-h-[30px] px-2.5 rounded-md text-[11px] font-semibold transition-colors whitespace-nowrap',
-                            markMode === 'manual'
-                              ? 'bg-white dark:bg-stone-800 shadow-xs text-stone-900 dark:text-white'
-                              : 'text-stone-500'
-                          )}
-                        >
-                          Thủ công
-                        </button>
-                      </div>
+                      <span className="text-[11px] font-medium text-emerald-700 dark:text-emerald-400 whitespace-nowrap">
+                        Tự động dò số &amp; KINH
+                      </span>
                     </div>
 
                     <div className="hidden md:flex items-center gap-1.5 sm:gap-2 ml-auto">
                       <button
                         type="button"
-                        disabled={isEliminated || detail.room.status !== 'playing' || claimingKinh}
+                        disabled={!canClickKinh}
                         onClick={handleKinhClick}
-                        className="inline-flex min-h-[40px] px-6 rounded-xl bg-amber-500 hover:bg-amber-600 disabled:opacity-45 text-stone-950 font-extrabold text-sm tracking-wide items-center gap-1.5 shadow-sm transition-colors"
+                        title={
+                          hasMyWon
+                            ? 'Bấm để mở lại bảng kết quả KINH của bạn'
+                            : hasWinningRow
+                            ? 'Bấm để báo KINH ngay!'
+                            : 'Cần đủ 5 số trên cùng một hàng để báo KINH'
+                        }
+                        className={cn(
+                          'inline-flex min-h-[40px] px-5 rounded-xl font-extrabold text-sm tracking-wide items-center gap-1.5 shadow-sm transition-all whitespace-nowrap',
+                          hasMyWon
+                            ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                            : hasWinningRow
+                            ? 'bg-gradient-to-r from-amber-400 via-yellow-400 to-orange-400 hover:from-amber-500 hover:to-orange-500 text-red-950 ring-2 ring-amber-200 dark:ring-amber-300 animate-kinh-ready cursor-pointer'
+                            : 'bg-amber-500 hover:bg-amber-600 disabled:bg-stone-300 dark:disabled:bg-stone-800 disabled:text-stone-500 dark:disabled:text-stone-400 disabled:cursor-not-allowed text-stone-950'
+                        )}
                       >
-                        <Bell className="w-4 h-4" />
-                        <span>{claimingKinh ? 'Đang kiểm tra...' : t.play.kinhButton}</span>
+                        {hasMyWon ? (
+                          <Award className="w-4 h-4 relative z-10" />
+                        ) : (
+                          <Bell
+                            className={cn(
+                              'w-4 h-4 relative z-10',
+                              hasWinningRow && 'animate-bell-ring'
+                            )}
+                          />
+                        )}
+                        <span className="relative z-10">
+                          {hasMyWon
+                            ? 'Xem kết quả KINH'
+                            : claimingKinh
+                            ? 'Đang kiểm tra...'
+                            : t.play.kinhButton}
+                        </span>
                       </button>
                     </div>
                   </div>
@@ -1111,16 +1617,6 @@ export function PlayPage() {
                               className="w-4 h-4 accent-red-700"
                             />
                             <span>{t.play.soundOn}</span>
-                          </label>
-
-                          <label className="flex items-center gap-2 cursor-pointer">
-                            <input
-                              type="checkbox"
-                              checked={confirmBeforeKinh}
-                              onChange={(e) => setConfirmBeforeKinh(e.target.checked)}
-                              className="w-4 h-4 accent-red-700"
-                            />
-                            <span>{t.play.confirmKinhToggle}</span>
                           </label>
                         </div>
 
@@ -1157,8 +1653,8 @@ export function PlayPage() {
               {/* Cột 3 (Bên phải): Tên phòng, mã phòng & người chơi cùng phòng (Host vị trí #1) */}
               <div
                 className={cn(
-                  'min-w-0 min-h-0 flex flex-col',
-                  mobilePanel !== 'players' && 'hidden md:block'
+                  'min-w-0 min-h-0 h-full flex flex-col',
+                  mobilePanel !== 'players' && 'hidden md:flex'
                 )}
               >
                 <RoomPlayersPanel
@@ -1168,6 +1664,9 @@ export function PlayPage() {
                   isCurrentUserHost={false}
                   onReportPlayer={(id, name) => setReportTarget({ id, name })}
                   onCloseRoom={() => setCloseConfirmOpen(true)}
+                  onRefreshPlayers={() => void refreshPlayers({ forceRefresh: true })}
+                  refreshingPlayers={refreshingPlayers}
+                  winnerUserIds={winnerUserIds}
                 />
               </div>
             </div>
@@ -1176,12 +1675,41 @@ export function PlayPage() {
             <div className="md:hidden shrink-0 pt-0.5">
               <button
                 type="button"
-                disabled={isEliminated || detail.room.status !== 'playing' || claimingKinh}
+                disabled={!canClickKinh}
                 onClick={handleKinhClick}
-                className="w-full h-10 rounded-xl bg-amber-500 hover:bg-amber-600 disabled:opacity-45 text-stone-950 font-extrabold text-sm tracking-wide inline-flex items-center justify-center gap-1.5 shadow-sm"
+                title={
+                  hasMyWon
+                    ? 'Bấm để mở lại bảng kết quả KINH của bạn'
+                    : hasWinningRow
+                    ? 'Bấm để báo KINH ngay!'
+                    : 'Cần đủ 5 số trên cùng một hàng để báo KINH'
+                }
+                className={cn(
+                  'w-full h-10 rounded-xl font-extrabold text-sm tracking-wide inline-flex items-center justify-center gap-1.5 shadow-sm transition-all',
+                  hasMyWon
+                    ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                    : hasWinningRow
+                    ? 'bg-gradient-to-r from-amber-400 via-yellow-400 to-orange-400 hover:from-amber-500 hover:to-orange-500 text-red-950 ring-2 ring-amber-200 dark:ring-amber-300 animate-kinh-ready cursor-pointer'
+                    : 'bg-amber-500 hover:bg-amber-600 disabled:bg-stone-300 dark:disabled:bg-stone-800 disabled:text-stone-500 dark:disabled:text-stone-400 disabled:cursor-not-allowed text-stone-950'
+                )}
               >
-                <Bell className="w-4 h-4" />
-                <span>{claimingKinh ? 'Đang kiểm tra...' : t.play.kinhButton}</span>
+                {hasMyWon ? (
+                  <Award className="w-4 h-4 relative z-10" />
+                ) : (
+                  <Bell
+                    className={cn(
+                      'w-4 h-4 relative z-10',
+                      hasWinningRow && 'animate-bell-ring'
+                    )}
+                  />
+                )}
+                <span className="relative z-10">
+                  {hasMyWon
+                    ? 'Xem kết quả KINH'
+                    : claimingKinh
+                    ? 'Đang kiểm tra...'
+                    : t.play.kinhButton}
+                </span>
               </button>
             </div>
           </>
@@ -1212,9 +1740,14 @@ export function PlayPage() {
       />
 
       <VictoryModal
-        summary={detail.gameState.roundSummary}
+        open={victoryModalOpen && Boolean(activeRoundSummary)}
+        summary={activeRoundSummary}
+        roomStatus={detail.room.status}
+        maxWinners={detail.room.maxWinners}
         isHost={isHost}
         isBotHost={detail.room.hostId.startsWith('bot_')}
+        preferredWinnerUserId={user.id}
+        onClose={() => setVictoryModalOpen(false)}
         onNewRound={() => void handleNewRound()}
         onCloseRoom={() => void handleCloseRoom()}
         onLeaveRoom={() => void handleLeave()}

@@ -89,13 +89,15 @@ class MockProfileService implements IProfileService {
     if (!active || active.isGuest) {
       throw new ServiceError('Tài khoản khách không thể lưu hồ sơ.', 'FORBIDDEN', 403);
     }
-    const record = db.users.find((u) => u.id === active.id);
-    if (!record) throw new ServiceError('Không tìm thấy tài khoản.', 'NOT_FOUND', 404);
+    const { authService } = await import('./authService');
+    const updatedUser = await authService.updateDisplayName(req.displayName);
 
-    record.displayName = req.displayName.trim();
+    const latestDb = getMockDb();
+    const record = latestDb.users.find((u) => u.id === active.id);
+    if (!record) throw new ServiceError('Không tìm thấy tài khoản.', 'NOT_FOUND', 404);
     record.avatarId = req.avatarId;
-    saveMockDb(db);
-    return toPublicUser(record);
+    saveMockDb(latestDb);
+    return { ...updatedUser, avatarId: req.avatarId };
   }
 
   async claimDailyCoins(): Promise<DailyRewardResponse> {

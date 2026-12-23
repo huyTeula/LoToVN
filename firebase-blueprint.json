@@ -49,6 +49,10 @@
           "type": "integer",
           "description": "Maximum allowed players in the room (2 to 200)."
         },
+        "maxWinners": {
+          "type": "integer",
+          "description": "Maximum number of KINH winners before the round stops immediately (1 to 200; optional for legacy rooms)."
+        },
         "playerCount": {
           "type": "integer",
           "description": "Current number of active players in the room (0 to 200)."
@@ -92,7 +96,7 @@
         },
         "roundSummary": {
           "type": "object",
-          "description": "Completed round summary with flat ticket cells (no nested arrays), or null."
+          "description": "Active or completed round summary containing all recorded KINH winners with flat ticket cells (no nested arrays), or null."
         },
         "createdAt": {
           "type": "string",
@@ -233,16 +237,127 @@
         "joinedAt",
         "updatedAt"
       ]
+    },
+    "RoomRoster": {
+      "title": "LotoRoomRoster",
+      "description": "Frozen participant list written once by the room host at match start so players read it once and cache locally by matchId.",
+      "type": "object",
+      "properties": {
+        "roomCode": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 10,
+          "pattern": "^[A-Z0-9]+$",
+          "description": "Room code matching the parent room document."
+        },
+        "matchId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "Match identifier used for client-side localStorage caching."
+        },
+        "playerCount": {
+          "type": "integer",
+          "description": "Frozen count of participants at match start (1 to 200)."
+        },
+        "players": {
+          "type": "array",
+          "description": "Compact list of participant display metadata (max 200 entries; no ticket grids or PII)."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the host wrote the roster snapshot."
+        }
+      },
+      "required": ["roomCode", "matchId", "playerCount", "players", "updatedAt"]
+    },
+    "KinhClaim": {
+      "title": "LotoKinhClaim",
+      "description": "KINH claim submitted by a player into claims/{uid} for authoritative verification by the room host.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Anonymous Auth UID of the claiming player."
+        },
+        "matchId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "Match identifier in which the player is claiming KINH."
+        },
+        "ticketId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "ID of the claiming player's assigned ticket."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40,
+          "description": "Player display name at the time of claim."
+        },
+        "avatarId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Player preset avatar ID."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "approved", "rejected", "eliminated"],
+          "description": "Lifecycle state set to pending by player and resolved by host."
+        },
+        "reason": {
+          "type": "string",
+          "maxLength": 160,
+          "description": "Optional reason written by host when rejecting or eliminating a claim."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the claim was submitted."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the claim was last updated."
+        }
+      },
+      "required": [
+        "userId",
+        "matchId",
+        "ticketId",
+        "displayName",
+        "avatarId",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
     "/rooms/{roomCode}": {
       "schema": { "$ref": "#/entities/Room" },
-      "description": "Shared room metadata, settings, called numbers, and round outcome."
+      "description": "Shared room metadata, settings, called numbers, and round outcome (host-only writes)."
     },
     "/rooms/{roomCode}/players/{playerId}": {
       "schema": { "$ref": "#/entities/RoomPlayer" },
-      "description": "Active participants inside a room, including their unique flattened ticket and manual marks."
+      "description": "Participant state inside a room; listed only by host, read/joined while waiting and retained for rejoin during playing."
+    },
+    "/rooms/{roomCode}/roster/{docId}": {
+      "schema": { "$ref": "#/entities/RoomRoster" },
+      "description": "Single roster/current document written once by host when starting a match and cached locally by players per matchId."
+    },
+    "/rooms/{roomCode}/claims/{claimUid}": {
+      "schema": { "$ref": "#/entities/KinhClaim" },
+      "description": "KINH claim queue written by players and verified authoritatively by the room host."
     }
   }
 }

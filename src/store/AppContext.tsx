@@ -38,6 +38,7 @@ interface AppContextValue {
   login: (req: LoginRequest) => Promise<User>;
   register: (req: RegisterRequest) => Promise<User>;
   loginAsGuest: (req: GuestLoginRequest) => Promise<User>;
+  updateDisplayName: (newDisplayName: string, currentRoomCode?: string | null) => Promise<User>;
   logout: () => Promise<void>;
 
   theme: ThemeMode;
@@ -199,6 +200,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     return res.user;
   }, []);
 
+  const updateDisplayName = useCallback(
+    async (newDisplayName: string, currentRoomCode?: string | null) => {
+      const updated = await authService.updateDisplayName(newDisplayName, currentRoomCode);
+      setUser(updated);
+      return updated;
+    },
+    []
+  );
+
   const logout = useCallback(async () => {
     await authService.logout();
     clearActiveRoomSession();
@@ -242,6 +252,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       login,
       register,
       loginAsGuest,
+      updateDisplayName,
       logout,
       theme,
       toggleTheme,
@@ -270,6 +281,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       login,
       register,
       loginAsGuest,
+      updateDisplayName,
       logout,
       theme,
       toggleTheme,

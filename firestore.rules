@@ -34,6 +34,10 @@ service cloud.firestore {
       return /databases/$(database)/documents/rooms/$(roomCode);
     }
 
+    function playerPath(roomCode, playerId) {
+      return /databases/$(database)/documents/rooms/$(roomCode)/players/$(playerId);
+    }
+
     function isHost(roomData) {
       return isSignedIn() && roomData.hostId == request.auth.uid;
     }
@@ -90,6 +94,7 @@ service cloud.firestore {
           'hasPassword',
           'passwordHash',
           'maxPlayers',
+          'maxWinners',
           'playerCount',
           'status',
           'callSpeed',
@@ -111,6 +116,7 @@ service cloud.firestore {
         && data.hasPassword is bool
         && data.passwordHash is string && data.passwordHash.size() <= 64 && data.passwordHash.matches('^[a-f0-9]*$')
         && data.maxPlayers is int && data.maxPlayers >= 2 && data.maxPlayers <= 200
+        && (!('maxWinners' in data) || (data.maxWinners is int && data.maxWinners >= 1 && data.maxWinners <= 200))
         && data.playerCount is int && data.playerCount >= 0 && data.playerCount <= 200
         && data.status in ['waiting', 'playing', 'finished']
         && data.callSpeed in ['slow', 'medium', 'fast']
@@ -128,11 +134,14 @@ service cloud.firestore {
     function roomImmutableFieldsUnchanged() {
       return incoming().code == existing().code
         && incoming().hostId == existing().hostId
-        && incoming().hostName == existing().hostName
         && incoming().isPublic == existing().isPublic
         && incoming().hasPassword == existing().hasPassword
         && incoming().passwordHash == existing().passwordHash
         && incoming().maxPlayers == existing().maxPlayers
+        && (
+          (!('maxWinners' in existing()) && !('maxWinners' in incoming()))
+          || (('maxWinners' in existing()) && ('maxWinners' in incoming()) && incoming().maxWinners == existing().maxWinners)
+        )
         && incoming().callSpeed == existing().callSpeed
         && incoming().callMode == existing().callMode
         && incoming().kickOnFalseKinh == existing().kickOnFalseKinh
@@ -203,13 +212,71 @@ service cloud.firestore {
         && incoming().joinedAt == existing().joinedAt;
     }
 
+    function isValidRoster(data, roomCode) {
+      return data.keys().hasAll([
+          'roomCode',
+          'matchId',
+          'playerCount',
+          'players',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'roomCode',
+          'matchId',
+          'playerCount',
+          'players',
+          'updatedAt'
+        ])
+        && data.roomCode is string && data.roomCode == roomCode && isValidRoomCode(data.roomCode)
+        && data.matchId is string && data.matchId.size() >= 1 && data.matchId.size() <= 64
+        && data.playerCount is int && data.playerCount >= 1 && data.playerCount <= 200
+        && data.players is list && data.players.size() >= 1 && data.players.size() <= 200
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidClaim(data, claimUid) {
+      return data.keys().hasAll([
+          'userId',
+          'matchId',
+          'ticketId',
+          'displayName',
+          'avatarId',
+          'status',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'userId',
+          'matchId',
+          'ticketId',
+          'displayName',
+          'avatarId',
+          'status',
+          'reason',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.userId is string && data.userId == claimUid && isValidId(data.userId)
+        && data.matchId is string && data.matchId.size() >= 1 && data.matchId.size() <= 64
+        && data.ticketId is string && data.ticketId.size() >= 1 && data.ticketId.size() <= 64
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 40
+        && data.avatarId is string && data.avatarId.size() >= 1 && data.avatarId.size() <= 32 && data.avatarId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.status in ['pending', 'approved', 'rejected', 'eliminated']
+        && (!('reason' in data) || isValidOptionalString(data.reason, 160))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // -------------------------------------------------------------------------
     // Collection: /rooms/{roomCode}
+    // Host-authoritative writes only: players cannot mutate playerCount,
+    // calledNumbers, roundSummary, status, or eliminatedUserIds.
     // -------------------------------------------------------------------------
     match /rooms/{roomCode} {
-      // Public room metadata contains no PII so QR scans and invite links load immediately
-      allow get: if isValidRoomCode(roomCode);
-      allow list: if resource.data.isPublic == true;
+      allow get: if isSignedIn() && isValidRoomCode(roomCode);
+      allow list: if isSignedIn()
+        && resource.data.isPublic == true
+        && request.query.limit <= 30;
 
       allow create: if isSignedIn()
         && isValidRoomCode(roomCode)
@@ -224,15 +291,17 @@ service cloud.firestore {
 
       allow update: if isSignedIn()
         && isValidRoomCode(roomCode)
+        && isHost(existing())
         && isValidRoom(incoming(), roomCode)
         && roomImmutableFieldsUnchanged()
         && incoming().updatedAt == request.time
         && (
-          // Action 1: Host coordinates active waiting/playing room
+          // Action 1: Host coordinates active waiting/playing room (hostName editable only while waiting)
           (
-            isHost(existing())
-            && existing().status != 'finished'
+            existing().status != 'finished'
+            && (existing().status == 'waiting' || incoming().hostName == existing().hostName)
             && incoming().diff(existing()).affectedKeys().hasOnly([
+              'hostName',
               'status',
               'calledNumbers',
               'eliminatedUserIds',
@@ -243,11 +312,11 @@ service cloud.firestore {
               'updatedAt'
             ])
           )
-          // Action 2: Host resets a finished room for a new round
+          // Action 2: Host resets a finished room back to waiting for a new round
           || (
-            isHost(existing())
-            && existing().status == 'finished'
+            existing().status == 'finished'
             && incoming().status == 'waiting'
+            && incoming().hostName == existing().hostName
             && incoming().calledNumbers.size() == 0
             && incoming().eliminatedUserIds.size() == 0
             && incoming().diff(existing()).affectedKeys().hasOnly([
@@ -261,38 +330,6 @@ service cloud.firestore {
               'updatedAt'
             ])
           )
-          // Action 3: Joining or leaving player adjusts playerCount by 1
-          || (
-            existing().status != 'finished'
-            && incoming().playerCount >= existing().playerCount - 1
-            && incoming().playerCount <= existing().playerCount + 1
-            && incoming().diff(existing()).affectedKeys().hasOnly([
-              'playerCount',
-              'updatedAt'
-            ])
-          )
-          // Action 4: Active player claims valid KINH to finish the round
-          || (
-            existing().status == 'playing'
-            && incoming().status == 'finished'
-            && incoming().roundSummary is map
-            && incoming().diff(existing()).affectedKeys().hasOnly([
-              'status',
-              'roundSummary',
-              'updatedAt'
-            ])
-          )
-          // Action 5: Active player self-eliminates after false KINH
-          || (
-            existing().status == 'playing'
-            && incoming().eliminatedUserIds.size() == existing().eliminatedUserIds.size() + 1
-            && incoming().eliminatedUserIds.hasAll(existing().eliminatedUserIds)
-            && incoming().eliminatedUserIds.hasAny([request.auth.uid])
-            && incoming().diff(existing()).affectedKeys().hasOnly([
-              'eliminatedUserIds',
-              'updatedAt'
-            ])
-          )
         );
 
       allow delete: if isSignedIn()
@@ -301,14 +338,23 @@ service cloud.firestore {
 
       // -----------------------------------------------------------------------
       // Subcollection: /rooms/{roomCode}/players/{playerId}
+      // List is host-only; joining & self-leaving are locked once room starts.
       // -----------------------------------------------------------------------
       match /players/{playerId} {
-        allow get: if isValidRoomCode(roomCode)
+        allow get: if isSignedIn()
+          && isValidRoomCode(roomCode)
           && isValidId(playerId)
-          && exists(roomPath(roomCode));
+          && exists(roomPath(roomCode))
+          && (
+            playerId == request.auth.uid
+            || isHost(get(roomPath(roomCode)).data)
+          );
 
-        allow list: if isValidRoomCode(roomCode)
-          && exists(roomPath(roomCode));
+        allow list: if isSignedIn()
+          && isValidRoomCode(roomCode)
+          && exists(roomPath(roomCode))
+          && isHost(get(roomPath(roomCode)).data)
+          && request.query.limit <= 200;
 
         allow create: if isSignedIn()
           && isValidRoomCode(roomCode)
@@ -317,6 +363,7 @@ service cloud.firestore {
           && incoming().joinedAt == request.time
           && incoming().updatedAt == request.time
           && existsAfter(roomPath(roomCode))
+          && getAfter(roomPath(roomCode)).data.status == 'waiting'
           && (
             (
               incoming().isBot == false
@@ -341,23 +388,25 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && exists(roomPath(roomCode))
           && (
-            // Action 1: Player updates own setup, marks, or elimination state
+            // Action 1: Player updates own profile/mode (displayName locked while playing)
             (
               existing().isBot == false
               && playerId == request.auth.uid
+              && (
+                incoming().displayName == existing().displayName
+                || get(roomPath(roomCode)).data.status == 'waiting'
+              )
               && incoming().diff(existing()).affectedKeys().hasOnly([
                 'displayName',
                 'avatarId',
                 'isReady',
-                'isEliminated',
                 'markMode',
-                'markedNumbers',
                 'updatedAt'
               ])
             )
-            // Action 2: Room host resets round tickets / elimination or updates bots
+            // Action 2: Room host assigns tickets, resets round flags, or updates bots
             || (
-              get(roomPath(roomCode)).data.hostId == request.auth.uid
+              isHost(get(roomPath(roomCode)).data)
               && incoming().diff(existing()).affectedKeys().hasOnly([
                 'isReady',
                 'isEliminated',
@@ -377,9 +426,102 @@ service cloud.firestore {
           && isValidId(playerId)
           && exists(roomPath(roomCode))
           && (
-            playerId == request.auth.uid
-            || get(roomPath(roomCode)).data.hostId == request.auth.uid
+            isHost(get(roomPath(roomCode)).data)
+            || (
+              playerId == request.auth.uid
+              && get(roomPath(roomCode)).data.status == 'waiting'
+            )
           );
+      }
+
+      // -----------------------------------------------------------------------
+      // Subcollection: /rooms/{roomCode}/roster/{docId}
+      // Single frozen roster/current document written once by host at match start.
+      // -----------------------------------------------------------------------
+      match /roster/{docId} {
+        allow get: if isSignedIn()
+          && isValidRoomCode(roomCode)
+          && docId == 'current'
+          && exists(roomPath(roomCode))
+          && (
+            isHost(get(roomPath(roomCode)).data)
+            || exists(playerPath(roomCode, request.auth.uid))
+          );
+
+        allow list: if false;
+
+        allow create, update: if isSignedIn()
+          && isValidRoomCode(roomCode)
+          && docId == 'current'
+          && existsAfter(roomPath(roomCode))
+          && isHost(getAfter(roomPath(roomCode)).data)
+          && isValidRoster(incoming(), roomCode)
+          && incoming().updatedAt == request.time;
+
+        allow delete: if isSignedIn()
+          && isValidRoomCode(roomCode)
+          && docId == 'current'
+          && exists(roomPath(roomCode))
+          && isHost(get(roomPath(roomCode)).data);
+      }
+
+      // -----------------------------------------------------------------------
+      // Subcollection: /rooms/{roomCode}/claims/{claimUid}
+      // Players submit pending KINH claims; only the host verifies & resolves.
+      // -----------------------------------------------------------------------
+      match /claims/{claimUid} {
+        allow get: if isSignedIn()
+          && isValidRoomCode(roomCode)
+          && isValidId(claimUid)
+          && exists(roomPath(roomCode))
+          && (
+            claimUid == request.auth.uid
+            || isHost(get(roomPath(roomCode)).data)
+          );
+
+        allow list: if isSignedIn()
+          && isValidRoomCode(roomCode)
+          && exists(roomPath(roomCode))
+          && isHost(get(roomPath(roomCode)).data)
+          && request.query.limit <= 50;
+
+        allow create: if isSignedIn()
+          && isValidRoomCode(roomCode)
+          && claimUid == request.auth.uid
+          && exists(roomPath(roomCode))
+          && get(roomPath(roomCode)).data.status == 'playing'
+          && exists(playerPath(roomCode, request.auth.uid))
+          && !(get(roomPath(roomCode)).data.eliminatedUserIds.hasAny([request.auth.uid]))
+          && isValidClaim(incoming(), claimUid)
+          && incoming().status == 'pending'
+          && incoming().matchId == get(roomPath(roomCode)).data.matchId
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+
+        allow update: if isSignedIn()
+          && isValidRoomCode(roomCode)
+          && isValidId(claimUid)
+          && exists(roomPath(roomCode))
+          && isHost(get(roomPath(roomCode)).data)
+          && existing().status == 'pending'
+          && incoming().status in ['approved', 'rejected', 'eliminated']
+          && incoming().userId == existing().userId
+          && incoming().matchId == existing().matchId
+          && incoming().ticketId == existing().ticketId
+          && incoming().createdAt == existing().createdAt
+          && isValidClaim(incoming(), claimUid)
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'status',
+            'reason',
+            'updatedAt'
+          ]);
+
+        allow delete: if isSignedIn()
+          && isValidRoomCode(roomCode)
+          && isValidId(claimUid)
+          && exists(roomPath(roomCode))
+          && isHost(get(roomPath(roomCode)).data);
       }
     }
   }
